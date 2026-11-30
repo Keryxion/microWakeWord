@@ -57,3 +57,5 @@ I am very thankful for many people's support to help improve this! Thank you, in
   - [ESPHome](https://github.com/esphome)
   - [Nabu Casa](https://github.com/NabuCasa)
   - [Open Home Foundation](https://www.openhomefoundation.org/)
+
+The [XMOS XU316 port](xmos/README.md) includes the XK-VOICE-L71 firmware build and simulator replay instructions.

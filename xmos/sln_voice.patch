@@ -1,0 +1,180 @@
+diff --git a/examples/ffva/bsp_config/XK_VOICE_L71/platform/platform_init.c b/examples/ffva/bsp_config/XK_VOICE_L71/platform/platform_init.c
+index c06b729..605ad5a 100644
+--- a/examples/ffva/bsp_config/XK_VOICE_L71/platform/platform_init.c
++++ b/examples/ffva/bsp_config/XK_VOICE_L71/platform/platform_init.c
+@@ -32,7 +32,7 @@ static void flash_init(void)
+ // Flash fast read is used for reading the WW model in the INT device,
+ // normal read is used for the DFU in the UA device.
+ // The two read mechanisms are not compatible, so we must choose them at initialization.
+-#if !appconfUSB_ENABLED && appconfINTENT_ENABLED
++#if !appconfUSB_ENABLED && appconfINTENT_ENABLED && !ASR_MICROWAKEWORD
+     rtos_qspi_flash_fast_read_init(
+             qspi_flash_ctx,
+             FLASH_CLKBLK,
+diff --git a/examples/ffva/ffva.cmake b/examples/ffva/ffva.cmake
+index f7637dd..1501238 100644
+--- a/examples/ffva/ffva.cmake
++++ b/examples/ffva/ffva.cmake
+@@ -86,6 +86,7 @@ endif()
+ # XMOS Example Design Targets
+ #**********************
+ include(${CMAKE_CURRENT_LIST_DIR}/ffva_int.cmake)
++include(${MICROWAKEWORD_ROOT}/xmos/ffva_int_microwakeword.cmake)
+ include(${CMAKE_CURRENT_LIST_DIR}/ffva_int_cyberon.cmake)
+ include(${CMAKE_CURRENT_LIST_DIR}/ffva_ua.cmake)
+ 
+diff --git a/examples/ffva/src/main.c b/examples/ffva/src/main.c
+index b232d16..75f457f 100644
+--- a/examples/ffva/src/main.c
++++ b/examples/ffva/src/main.c
+@@ -239,14 +239,7 @@ int audio_pipeline_output(void *output_app_data,
+ #endif
+ #if appconfINTENT_ENABLED
+ 
+-    int32_t ww_samples[appconfAUDIO_PIPELINE_FRAME_ADVANCE];
+-    for (int j=0; j<appconfAUDIO_PIPELINE_FRAME_ADVANCE; j++) {
+-        /* ASR output is first */
+-        ww_samples[j] = (uint32_t) *(output_audio_frames+j);
+-    }
+-
+-    intent_engine_sample_push(ww_samples,
+-                              frame_count);
++    intent_engine_sample_push((int32_t *)output_audio_frames, frame_count);
+ #endif
+ 
+     return AUDIO_PIPELINE_FREE_FRAME;
+@@ -399,7 +392,7 @@ void startup_task(void *arg)
+     gpio_gpi_init(gpio_ctx_t0);
+ #endif
+ 
+-#if appconfINTENT_ENABLED && ON_TILE(FS_TILE_NO)
++#if appconfINTENT_ENABLED && !ASR_MICROWAKEWORD && ON_TILE(FS_TILE_NO)
+     rtos_fatfs_init(qspi_flash_ctx);
+     // Setup flash low-level mode
+     //   NOTE: must call rtos_qspi_flash_fast_read_shutdown_ll to use non low-level mode calls
+diff --git a/modules/asr/CMakeLists.txt b/modules/asr/CMakeLists.txt
+index 60c86ae..9d20d0d 100644
+--- a/modules/asr/CMakeLists.txt
++++ b/modules/asr/CMakeLists.txt
+@@ -208,3 +208,5 @@ target_compile_definitions(asr_intent_handler
+ ##*********************************************
+ 
+ add_library(sln_voice::app::asr::intent_handler ALIAS asr_intent_handler)
++
++add_subdirectory(${MICROWAKEWORD_ROOT}/modules/asr/microwakeword ${CMAKE_CURRENT_BINARY_DIR}/microwakeword)
+diff --git a/modules/asr/intent_engine/intent_engine.c b/modules/asr/intent_engine/intent_engine.c
+index 095252a..e26fa8e 100644
+--- a/modules/asr/intent_engine/intent_engine.c
++++ b/modules/asr/intent_engine/intent_engine.c
+@@ -25,6 +25,9 @@
+ #if ASR_SENSORY
+     #define IS_KEYWORD(id)    (id == 17)
+     #define IS_COMMAND(id)    (id > 0 && id != 17)
++#elif ASR_MICROWAKEWORD
++    #define IS_KEYWORD(id) ((id) == 1)
++    #define IS_COMMAND(id) 0
+ #elif ASR_CYBERON
+     #define IS_KEYWORD(id)    (id == 1)
+     #define IS_COMMAND(id)    (id >= 2)
+@@ -47,8 +50,14 @@ void* grammar = NULL;
+ // Model file is in flash at the offset specified in the CMakeLists
+ // QSPI_FLASH_MODEL_START_ADDRESS variable.  The XS1_SWMEM_BASE value needs
+ // to be added so the address in in the SwMem range.
++#if ASR_MICROWAKEWORD
++extern const unsigned char mww_arya_model[];
++#define model mww_arya_model
++#else
+ uint16_t *model = (uint16_t *) (XS1_SWMEM_BASE + QSPI_FLASH_MODEL_START_ADDRESS);
+ 
++#endif
++
+ typedef enum intent_state {
+     STATE_EXPECTING_WAKEWORD,
+     STATE_EXPECTING_COMMAND,
+@@ -114,7 +123,12 @@ static void timeout_event_handler(TimerHandle_t pxTimer)
+ }
+ asr_result_t last_asr_result = {0};
+ 
++#if ASR_MICROWAKEWORD
++// TFLM dispatches kernels through function pointers outside XTC stack analysis.
++#pragma stackfunction 2048
++#else
+ #pragma stackfunction 1000
++#endif
+ void intent_engine_task(void *args)
+ {
+     intent_state = STATE_EXPECTING_WAKEWORD;
+@@ -134,6 +148,7 @@ void intent_engine_task(void *args)
+     int32_t buf[appconfINTENT_SAMPLE_BLOCK_LENGTH] = {0};
+     int16_t buf_short[SAMPLES_PER_ASR] = {0};
+ 
++    xassert(asr_ctx != NULL);
+     asr_reset(asr_ctx);
+ 
+     /* Alert other tile to start the audio pipeline */
+@@ -160,7 +175,9 @@ void intent_engine_task(void *args)
+         // this application does not support barge-in
+         //   so, we need to check if an audio response is playing and skip to the next
+         //   audio frame because the playback may trigger the ASR.
++#if !ASR_MICROWAKEWORD
+         if (intent_handler_response_playing()) continue;
++#endif
+ 
+         asr_error = asr_process(asr_ctx, buf_short, SAMPLES_PER_ASR);
+         if (asr_error == ASR_EVALUATION_EXPIRED) {
+diff --git a/modules/asr/intent_engine/intent_engine_io.c b/modules/asr/intent_engine/intent_engine_io.c
+index 3ddaa72..f6827e4 100644
+--- a/modules/asr/intent_engine/intent_engine_io.c
++++ b/modules/asr/intent_engine/intent_engine_io.c
+@@ -29,7 +29,9 @@ typedef struct asr_lut_struct
+     const char* text;  // String output
+ } asr_lut_t;
+ 
+-#if ASR_CYBERON
++#if ASR_MICROWAKEWORD
++static const asr_lut_t asr_lut[] = {{1, 1, "Arya"}};
++#elif ASR_CYBERON
+ static asr_lut_t asr_lut[ASR_NUMBER_OF_COMMANDS] = {
+     {1, 1, "Hello XMOS"},
+     {2, 2, "Switch on the TV"},
+@@ -89,7 +91,7 @@ void intent_engine_process_asr_result(int word_id)
+     int wav_id = 0;
+     const char* text = "";
+ 
+-    for (int i=0; i<ASR_NUMBER_OF_COMMANDS; i++) {
++    for (int i=0; i<sizeof(asr_lut)/sizeof(asr_lut[0]); i++) {
+         if (asr_lut[i].asr_id == word_id) {
+             wav_id = asr_lut[i].wav_id;
+             text = asr_lut[i].text;
+diff --git a/modules/asr/intent_engine/intent_engine_support.c b/modules/asr/intent_engine/intent_engine_support.c
+index 6d01e7b..2d767c5 100644
+--- a/modules/asr/intent_engine/intent_engine_support.c
++++ b/modules/asr/intent_engine/intent_engine_support.c
+@@ -107,7 +107,8 @@ void intent_engine_samples_send_local(
+ 
+     if(samples_to_engine_stream_buf != NULL) {
+         size_t bytes_to_send = sizeof(int32_t) * frame_count;
+-        if (xStreamBufferSend(samples_to_engine_stream_buf, processed_audio_frame, bytes_to_send, 0) != bytes_to_send) {
++        if (xStreamBufferSpacesAvailable(samples_to_engine_stream_buf) < bytes_to_send ||
++            xStreamBufferSend(samples_to_engine_stream_buf, processed_audio_frame, bytes_to_send, 0) != bytes_to_send) {
+             rtos_printf("lost local output samples for intent\n");
+         }
+ 
+@@ -118,13 +119,14 @@ void intent_engine_samples_send_local(
+ 
+ void intent_engine_task_create(unsigned priority)
+ {
++    const size_t frame_bytes = sizeof(int32_t) * appconfINTENT_SAMPLE_BLOCK_LENGTH;
+     samples_to_engine_stream_buf = xStreamBufferCreate(
+-                                           appconfINTENT_FRAME_BUFFER_MULT * appconfAUDIO_PIPELINE_FRAME_ADVANCE,
+-                                           appconfINTENT_SAMPLE_BLOCK_LENGTH);
++        appconfINTENT_FRAME_BUFFER_MULT * frame_bytes, frame_bytes);
++    configASSERT(samples_to_engine_stream_buf != NULL);
+ 
+     xTaskCreate((TaskFunction_t)intent_engine_task,
+                 "intent_eng",
+-                RTOS_THREAD_STACK_SIZE(intent_engine_task),
++                configMINIMAL_STACK_SIZE + RTOS_THREAD_STACK_SIZE(intent_engine_task),
+                 samples_to_engine_stream_buf,
+                 uxTaskPriorityGet(NULL),
+                 NULL);
