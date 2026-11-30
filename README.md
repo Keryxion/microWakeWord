@@ -58,4 +58,6 @@ I am very thankful for many people's support to help improve this! Thank you, in
   - [Nabu Casa](https://github.com/NabuCasa)
   - [Open Home Foundation](https://www.openhomefoundation.org/)
 
+For the dual-microphone, mono-speaker Home Assistant Voice Preview Edition, see the [Voice PE build and I2C firmware update](xmos/vpe/README.md).
+
 The [XMOS XU316 port](xmos/README.md) includes the XK-VOICE-L71 firmware build and simulator replay instructions.

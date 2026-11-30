@@ -1,5 +1,7 @@
 # microWakeWord on XK-VOICE-L71
 
+For Home Assistant Voice Preview Edition use the [NC-VOICE-KIT target and ESP32 host configuration](vpe/README.md).
+
 This port integrates Keryxion’s released Arya streaming int8 model with the XMOS XCORE-VOICE v2.4.0 FFVA integrated design. The SDK patch applies to commit `55adebf3ccc4dda08adc828bb8c1b9932c48d9fb`. The ESPHome Voice Kit firmware has a different board and application tree.
 
 ## Build

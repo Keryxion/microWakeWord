@@ -1,0 +1,225 @@
+diff --git a/home-assistant-voice.yaml b/home-assistant-voice.yaml
+index 22f6976..6f3413a 100644
+--- a/home-assistant-voice.yaml
++++ b/home-assistant-voice.yaml
+@@ -117,6 +117,21 @@ ota:
+   - platform: esphome
+     id: ota_esphome
+ 
++interval:
++  - interval: 100ms
++    then:
++      - lambda: |-
++          auto &kit = *id(voice_kit_component);
++          if (!kit.can_proceed() || kit.is_failed()) return;
++          const uint8_t request[] = {0xF1, 0xD0, 5};
++          uint8_t response[5];
++          if (kit.write(request, sizeof(request)) != i2c::ERROR_OK ||
++              kit.read(response, sizeof(response)) != i2c::ERROR_OK || response[0]) return;
++          uint16_t sequence = response[3] | (uint16_t(response[4]) << 8);
++          static uint16_t previous = sequence;
++          if (sequence != previous && response[1] == 1) id(handle_local_wake).execute("Arya");
++          previous = sequence;
++
+ i2c:
+   - id: internal_i2c
+     sda: GPIO5
+@@ -1064,6 +1079,60 @@ event:
+       - easter_egg_press
+ 
+ script:
++  - id: handle_local_wake
++    parameters:
++      wake_word: string
++    then:
++      # If the wake word is detected when the device is muted (Possible with the software mute switch): Do nothing
++      - if:
++          condition:
++            switch.is_off: master_mute_switch
++          then:
++            # If a timer is ringing: Stop it, do not start the voice assistant (We can stop timer from voice!)
++            - if:
++                condition:
++                  switch.is_on: timer_ringing
++                then:
++                  - switch.turn_off: timer_ringing
++                # Stop voice assistant if running
++                else:
++                  - if:
++                      condition:
++                        voice_assistant.is_running:
++                      then:
++                        voice_assistant.stop:
++                      # Stop any other media player announcement
++                      else:
++                        - if:
++                            condition:
++                              media_player.is_announcing:
++                                id: external_media_player
++                            then:
++                              - media_player.stop:
++                                  announcement: true
++                                  id: external_media_player
++                            # Start the voice assistant and play the wake sound, if enabled
++                            else:
++                              - if:
++                                  condition:
++                                    lambda: return id(va).is_wake_word_audio_active();
++                                  then:
++                                    - lambda: id(voice_assistant_phase) = ${voice_assist_waiting_for_command_phase_id};
++                                    - script.execute: control_leds
++                              - if:
++                                  condition:
++                                    and:
++                                      - switch.is_on: wake_sound
++                                      - lambda: return !id(va).is_wake_word_audio_active();
++                                  then:
++                                    - script.execute:
++                                        id: play_sound
++                                        priority: true
++                                        sound_file: "wake_word_triggered_sound"
++                                    - delay: 300ms
++                              - voice_assistant.start:
++                                  wake_word: !lambda return wake_word;
++
+   # Master script controlling the LEDs, based on different conditions : initialization in progress, wifi and api connected and voice assistant phase.
+   # For the sake of simplicity and re-usability, the script calls child scripts defined below.
+   # This script will be called every time one of these conditions is changing.
+@@ -1591,13 +1660,13 @@ speaker:
+   # Hardware speaker output
+   - platform: i2s_audio
+     id: i2s_audio_speaker
+-    sample_rate: 48000
++    sample_rate: 24000
+     i2s_mode: secondary
+     i2s_dout_pin: GPIO10
+     bits_per_sample: 32bit
+     i2s_audio_id: i2s_output
+     dac_type: external
+-    channel: stereo
++    channel: mono
+     timeout: never
+     buffer_duration: 100ms
+     audio_dac: aic3204_dac
+@@ -1606,7 +1675,7 @@ speaker:
+   - platform: mixer
+     id: mixing_speaker
+     output_speaker: i2s_audio_speaker
+-    num_channels: 2
++    num_channels: 1
+     task_stack_in_psram: true
+     source_speakers:
+       - id: announcement_mixing_input
+@@ -1618,12 +1687,12 @@ speaker:
+   - platform: resampler
+     id: announcement_resampling_speaker
+     output_speaker: announcement_mixing_input
+-    sample_rate: 48000
++    sample_rate: 24000
+     bits_per_sample: 16
+   - platform: resampler
+     id: media_resampling_speaker
+     output_speaker: media_mixing_input
+-    sample_rate: 48000
++    sample_rate: 24000
+     bits_per_sample: 16
+ 
+ sendspin:
+@@ -1687,15 +1756,15 @@ media_player:
+     announcement_pipeline:
+       format: FLAC     # FLAC is the least processor intensive codec
+       num_channels: 1  # Stereo audio is unnecessary for announcements
+-      sample_rate: 48000
++      sample_rate: 24000
+       speaker: announcement_resampling_speaker
+       sources:
+         - audio_file_announcement_source
+         - http_announcement_source
+     media_pipeline:
+       format: FLAC     # FLAC is the least processor intensive codec
+-      num_channels: 2
+-      sample_rate: 48000
++      num_channels: 1
++      sample_rate: 24000
+       speaker: media_resampling_speaker
+       sources:
+         - http_media_source
+@@ -1734,12 +1803,16 @@ voice_kit:
+   i2c_id: internal_i2c
+   reset_pin: GPIO4
+   firmware:
+-    url: https://github.com/esphome/voice-kit-xmos-firmware/releases/download/v1.3.1/ffva_v1.3.1_upgrade.bin
+-    version: "1.3.1"
+-    md5: 964635c5bf125529dab14a2472a15401
++    url: https://github.com/Keryxion/microWakeWord/releases/download/vpe-xu316-preview.1/example_voice_pe_microwakeword_upgrade.bin
++    version: "1.3.2"
++    md5: 526983be10bcf0de8f5644247970615d
+ 
+ # Sendspin related components are pinned to specific commits for reproducible builds
+ external_components:
++  - source:
++      type: local
++      path: vpe-components
++    components: [aic3204]
+   - source:
+       type: git
+       url: https://github.com/esphome/home-assistant-voice-pe
+@@ -1781,55 +1854,9 @@ micro_wake_word:
+       internal: true
+   vad:
+   on_wake_word_detected:
+-    # If the wake word is detected when the device is muted (Possible with the software mute switch): Do nothing
+-    - if:
+-        condition:
+-          switch.is_off: master_mute_switch
+-        then:
+-          # If a timer is ringing: Stop it, do not start the voice assistant (We can stop timer from voice!)
+-          - if:
+-              condition:
+-                switch.is_on: timer_ringing
+-              then:
+-                - switch.turn_off: timer_ringing
+-              # Stop voice assistant if running
+-              else:
+-                - if:
+-                    condition:
+-                      voice_assistant.is_running:
+-                    then:
+-                      voice_assistant.stop:
+-                    # Stop any other media player announcement
+-                    else:
+-                      - if:
+-                          condition:
+-                            media_player.is_announcing:
+-                              id: external_media_player
+-                          then:
+-                            - media_player.stop:
+-                                announcement: true
+-                                id: external_media_player
+-                          # Start the voice assistant and play the wake sound, if enabled
+-                          else:
+-                            - if:
+-                                condition:
+-                                  lambda: return id(va).is_wake_word_audio_active();
+-                                then:
+-                                  - lambda: id(voice_assistant_phase) = ${voice_assist_waiting_for_command_phase_id};
+-                                  - script.execute: control_leds
+-                            - if:
+-                                condition:
+-                                  and:
+-                                    - switch.is_on: wake_sound
+-                                    - lambda: return !id(va).is_wake_word_audio_active();
+-                                then:
+-                                  - script.execute:
+-                                      id: play_sound
+-                                      priority: true
+-                                      sound_file: "wake_word_triggered_sound"
+-                                  - delay: 300ms
+-                            - voice_assistant.start:
+-                                wake_word: !lambda return wake_word;
++    - script.execute:
++        id: handle_local_wake
++        wake_word: !lambda return wake_word;
+ 
+ select:
+   - platform: template

@@ -60,6 +60,8 @@ static size_t send_24k(rtos_i2s_t *ctx, void *arg, int32_t *frame,
 
 void mww_i2s_24k_enable(rtos_i2s_t *ctx)
 {
+#ifndef VOICE_PE_MWW
     rtos_i2s_send_filter_cb_set(ctx, send_24k, NULL);
+#endif
     rtos_i2s_receive_filter_cb_set(ctx, receive_24k, NULL);
 }

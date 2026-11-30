@@ -54,9 +54,10 @@ endforeach()
 target_include_directories(asr_microwakeword INTERFACE ${features})
 target_link_libraries(asr_microwakeword INTERFACE mww_inference lib_xcore_math)
 
-add_executable(mww_asr_replay EXCLUDE_FROM_ALL ${port_root}/xmos/asr_replay.c
-    ${SOLUTION_VOICE_ROOT_PATH}/modules/asr/device_memory/device_memory.c)
+target_include_directories(asr_microwakeword INTERFACE ${SOLUTION_VOICE_ROOT_PATH}/modules/asr)
+find_file(mww_devmem_source device_memory.c REQUIRED NO_DEFAULT_PATH PATHS
+    ${SOLUTION_VOICE_ROOT_PATH}/modules/asr/device_memory ${SOLUTION_VOICE_ROOT_PATH}/modules/asr)
+add_executable(mww_asr_replay EXCLUDE_FROM_ALL ${port_root}/xmos/asr_replay.c ${mww_devmem_source})
 target_compile_options(mww_asr_replay PRIVATE -target=XCORE-AI-EXPLORER -Os -mcmodel=large)
 target_link_options(mww_asr_replay PRIVATE -target=XCORE-AI-EXPLORER -mcmodel=large)
-target_include_directories(asr_microwakeword INTERFACE ${SOLUTION_VOICE_ROOT_PATH}/modules/asr)
 target_link_libraries(mww_asr_replay PRIVATE asr_microwakeword)
