@@ -147,7 +147,7 @@ index 3ddaa72..f6827e4 100644
              wav_id = asr_lut[i].wav_id;
              text = asr_lut[i].text;
 diff --git a/modules/asr/intent_engine/intent_engine_support.c b/modules/asr/intent_engine/intent_engine_support.c
-index 6d01e7b..2d767c5 100644
+index 6d01e7b..ba22c2b 100644
 --- a/modules/asr/intent_engine/intent_engine_support.c
 +++ b/modules/asr/intent_engine/intent_engine_support.c
 @@ -107,7 +107,8 @@ void intent_engine_samples_send_local(
@@ -160,21 +160,50 @@ index 6d01e7b..2d767c5 100644
              rtos_printf("lost local output samples for intent\n");
          }
  
-@@ -118,13 +119,14 @@ void intent_engine_samples_send_local(
+@@ -118,13 +119,20 @@ void intent_engine_samples_send_local(
  
  void intent_engine_task_create(unsigned priority)
  {
-+    const size_t frame_bytes = sizeof(int32_t) * appconfINTENT_SAMPLE_BLOCK_LENGTH;
++#if ASR_MICROWAKEWORD
++    const size_t trigger_bytes = sizeof(int32_t) * appconfINTENT_SAMPLE_BLOCK_LENGTH;
++    const size_t stack_margin = configMINIMAL_STACK_SIZE;
++#else
++    const size_t trigger_bytes = appconfINTENT_SAMPLE_BLOCK_LENGTH;
++    const size_t stack_margin = 0;
++#endif
      samples_to_engine_stream_buf = xStreamBufferCreate(
 -                                           appconfINTENT_FRAME_BUFFER_MULT * appconfAUDIO_PIPELINE_FRAME_ADVANCE,
 -                                           appconfINTENT_SAMPLE_BLOCK_LENGTH);
-+        appconfINTENT_FRAME_BUFFER_MULT * frame_bytes, frame_bytes);
++        appconfINTENT_FRAME_BUFFER_MULT * appconfAUDIO_PIPELINE_FRAME_ADVANCE, trigger_bytes);
 +    configASSERT(samples_to_engine_stream_buf != NULL);
  
      xTaskCreate((TaskFunction_t)intent_engine_task,
                  "intent_eng",
 -                RTOS_THREAD_STACK_SIZE(intent_engine_task),
-+                configMINIMAL_STACK_SIZE + RTOS_THREAD_STACK_SIZE(intent_engine_task),
++                stack_margin + RTOS_THREAD_STACK_SIZE(intent_engine_task),
                  samples_to_engine_stream_buf,
                  uxTaskPriorityGet(NULL),
                  NULL);
+diff --git a/modules/audio_pipelines/reference/adec/audio_pipeline_t1.c b/modules/audio_pipelines/reference/adec/audio_pipeline_t1.c
+index 77bfb4c..ee6fa7a 100644
+--- a/modules/audio_pipelines/reference/adec/audio_pipeline_t1.c
++++ b/modules/audio_pipelines/reference/adec/audio_pipeline_t1.c
+@@ -70,14 +70,17 @@ static void stage_aec(frame_data_t *frame_data)
+ #else
+     int32_t DWORD_ALIGNED stage_1_out[AEC_MAX_Y_CHANNELS][appconfAUDIO_PIPELINE_FRAME_ADVANCE];
+ 
++    float_s32_t correlation[AEC_MAX_Y_CHANNELS];
+     stage1_process_frame(&stage_1_state,
+                           &stage_1_out[0],
+                           &frame_data->max_ref_energy,
+-                          &frame_data->aec_corr_factor,
++                          correlation,
+                           &frame_data->ref_active_flag,
+                           frame_data->samples,
+                           frame_data->aec_reference_audio_samples);
+ 
++    frame_data->aec_corr_factor = correlation[0];
++    frame_data->ref_active_flag = stage_1_state.aec_state.main_state.shared_state->ref_active_flag;
+     memcpy(frame_data->samples, stage_1_out, AEC_MAX_Y_CHANNELS * appconfAUDIO_PIPELINE_FRAME_ADVANCE * sizeof(int32_t));
+ #endif
+ }

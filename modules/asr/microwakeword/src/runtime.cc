@@ -4,6 +4,8 @@
 #include "tensorflow/lite/micro/micro_interpreter.h"
 #include "tensorflow/lite/micro/micro_mutable_op_resolver.h"
 
+TFLMRegistration mww_pointwise_conv();
+
 namespace {
 struct Runtime {
     tflite::MicroMutableOpResolver<13> ops;
@@ -18,7 +20,7 @@ struct Runtime {
         if (model->version() != TFLITE_SCHEMA_VERSION) return false;
         if (ops.AddCallOnce() || ops.AddVarHandle() || ops.AddReadVariable() ||
             ops.AddAssignVariable() || ops.AddReshape() || ops.AddConcatenation() ||
-            ops.AddStridedSlice() || ops.AddConv2D() || ops.AddDepthwiseConv2D() ||
+            ops.AddStridedSlice() || ops.AddConv2D(mww_pointwise_conv()) || ops.AddDepthwiseConv2D() ||
             ops.AddSplitV() || ops.AddFullyConnected() || ops.AddLogistic() ||
             ops.AddQuantize()) return false;
         auto *allocator = tflite::MicroAllocator::Create(arena, bytes);

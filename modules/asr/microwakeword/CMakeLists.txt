@@ -7,8 +7,9 @@ set(front "${features}/tensorflow/lite/experimental/microfrontend/lib")
 
 # Compile only the reference kernels required by Arya, independently of the
 # XMOS VNR model's generated runtime.
-add_library(mww_inference STATIC EXCLUDE_FROM_ALL src/runtime.cc)
-target_compile_definitions(mww_inference PRIVATE TF_LITE_STATIC_MEMORY TF_LITE_STRIP_ERROR_STRINGS
+add_library(mww_inference STATIC EXCLUDE_FROM_ALL src/runtime.cc src/pointwise.cc)
+target_link_libraries(mww_inference PRIVATE lib_xcore_math)
+target_compile_definitions(mww_inference PRIVATE NDEBUG TF_LITE_STATIC_MEMORY TF_LITE_STRIP_ERROR_STRINGS
     FLATBUFFERS_LOCALE_INDEPENDENT=0 TF_LITE_DISABLE_X86_NEON tflite=mww_tflite)
 target_compile_options(mww_inference PRIVATE -Os -std=c++11 -fno-exceptions -fno-rtti -mcmodel=large)
 target_include_directories(mww_inference PRIVATE src/xtc ${tf} ${tf}/third_party/flatbuffers/include

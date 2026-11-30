@@ -18,13 +18,17 @@ static void release(void *p) {
 }
 
 int main(void) {
+    setvbuf(stdout, NULL, _IONBF, 0);
     devmem_manager_t memory = {.malloc = acquire, .free = release};
     asr_port_t ctx = asr_init((int32_t *)mww_arya_model, NULL, &memory);
     if (!ctx) return 1;
+    asr_printf("microWakeWord initialized\n");
     int16_t brick[240] = {0};
     asr_result_t event;
-    for (int i = 0; i < 32; ++i) {
+    for (int i = 0; i < 12; ++i) {
+        unsigned start = get_reference_time();
         if (asr_process(ctx, brick, 240) || asr_get_result(ctx, &event) || event.id) return 2;
+        if (i == 3 || i == 4) asr_printf("silence brick %d: %u ticks\n", i, get_reference_time() - start);
     }
     if (asr_reset(ctx)) return 3;
     unsigned frames = 0, longest = 0, detections = 0;

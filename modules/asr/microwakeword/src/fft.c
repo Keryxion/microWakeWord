@@ -18,9 +18,10 @@ void FftCompute(struct FftState *state, const int16_t *samples, int input_shift)
     bfp_complex_s32_t *bins = bfp_fft_forward_mono(&time);
     bfp_fft_unpack_mono(bins);
     // The training frontend's fixed-point transform divides each bin by 512.
-    bfp_complex_s32_use_exponent(bins, 9);
+    // Keep eight fractional bits until conversion to the frontend int16 format.
+    bfp_complex_s32_use_exponent(bins, 1);
     for (unsigned i = 0; i < bins->length; ++i) {
-        state->output[i].real = bins->data[i].re;
-        state->output[i].imag = bins->data[i].im;
+        state->output[i].real = (bins->data[i].re + 128) >> 8;
+        state->output[i].imag = (bins->data[i].im + 128) >> 8;
     }
 }
