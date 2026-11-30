@@ -11,6 +11,60 @@ index c06b729..605ad5a 100644
      rtos_qspi_flash_fast_read_init(
              qspi_flash_ctx,
              FLASH_CLKBLK,
+diff --git a/examples/ffva/bsp_config/XK_VOICE_L71/platform/platform_start.c b/examples/ffva/bsp_config/XK_VOICE_L71/platform/platform_start.c
+index ec85830..2fe0d33 100644
+--- a/examples/ffva/bsp_config/XK_VOICE_L71/platform/platform_start.c
++++ b/examples/ffva/bsp_config/XK_VOICE_L71/platform/platform_start.c
+@@ -20,6 +20,9 @@
+ #include "device_control_i2c.h"
+ 
+ extern void i2s_rate_conversion_enable(void);
++#if ASR_MICROWAKEWORD
++extern void mww_i2s_24k_enable(rtos_i2s_t *ctx);
++#endif
+ 
+ static void gpio_start(void)
+ {
+@@ -115,9 +118,13 @@ static void i2s_start(void)
+     rtos_i2s_rpc_config(i2s_ctx, appconfI2S_RPC_PORT, appconfI2S_RPC_PRIORITY);
+ #endif
+ #if ON_TILE(I2S_TILE_NO)
++#if ASR_MICROWAKEWORD
++    mww_i2s_24k_enable(i2s_ctx);
++#else
+     if (appconfI2S_AUDIO_SAMPLE_RATE == 3*appconfAUDIO_PIPELINE_SAMPLE_RATE) {
+         i2s_rate_conversion_enable();
+     }
++#endif
+ 
+     rtos_i2s_start(
+             i2s_ctx,
+diff --git a/examples/ffva/bsp_config/dac/dac3101/dac3101.c b/examples/ffva/bsp_config/dac/dac3101/dac3101.c
+index 9c27aad..f4f87a1 100644
+--- a/examples/ffva/bsp_config/dac/dac3101/dac3101.c
++++ b/examples/ffva/bsp_config/dac/dac3101/dac3101.c
+@@ -17,17 +17,18 @@ int dac3101_init(uint32_t sample_rate)
+ {
+     dac3101_codec_reset();
+ 
+-    xassert((sample_rate == 16000) || (sample_rate == 48000));
++    xassert((sample_rate == 16000) || (sample_rate == 24000) || (sample_rate == 48000));
+ 
+     // This setup is for 1.024MHz in (BCLK), PLL of 98.304MHz 24.576MHz out and fs of 16kHz or
+     // or 3.072MHz BCLK, PLL of 98.304MHz 24.576MHz out and fs of 48kHz
+     const unsigned PLLP = 1;
+     const unsigned PLLR = 4;
+-    const unsigned PLLJ = (sample_rate == 16000) ? 24 : 8;
++    // 64 BCLK ticks/frame. All three rates use the same 98.304 MHz PLL.
++    const unsigned PLLJ = 384000 / sample_rate;
+     const unsigned PLLD = 0;
+     const unsigned NDAC = 4;
+     const unsigned MDAC = (sample_rate == 16000) ? 6 : 4;
+-    const unsigned DOSR = (sample_rate == 16000) ? 256 : 128;
++    const unsigned DOSR = 98304000 / (NDAC * MDAC * sample_rate);
+ 
+ 	if (
+ 		// Set register page to 0
 diff --git a/examples/ffva/ffva.cmake b/examples/ffva/ffva.cmake
 index f7637dd..8690d17 100644
 --- a/examples/ffva/ffva.cmake
@@ -25,6 +79,19 @@ index f7637dd..8690d17 100644
  include(${CMAKE_CURRENT_LIST_DIR}/ffva_int_cyberon.cmake)
  include(${CMAKE_CURRENT_LIST_DIR}/ffva_ua.cmake)
  
+diff --git a/examples/ffva/src/app_conf.h b/examples/ffva/src/app_conf.h
+index 69150bd..e989dc2 100644
+--- a/examples/ffva/src/app_conf.h
++++ b/examples/ffva/src/app_conf.h
+@@ -248,7 +248,7 @@
+ #define appconfLRCLK_NOMINAL_HZ     appconfI2S_AUDIO_SAMPLE_RATE
+ #define appconfBCLK_NOMINAL_HZ      (appconfLRCLK_NOMINAL_HZ * 64)
+ #define PLL_RATIO                   (MIC_ARRAY_CONFIG_MCLK_FREQ / appconfLRCLK_NOMINAL_HZ)
+-#define PLL_CONTROL_LOOP_COUNT_INT  512  // How many refclk ticks (LRCLK) per control loop iteration. Aim for ~100Hz
++#define PLL_CONTROL_LOOP_COUNT_INT  (appconfI2S_AUDIO_SAMPLE_RATE == 24000 ? 256 : 512)  // How many refclk ticks (LRCLK) per control loop iteration. Aim for ~100Hz
+ #define PLL_PPM_RANGE               1000 // Max allowable diff in clk count. For the PID constants we
+                                          // have chosen, this number should be larger than the number
+                                          // of elements in the look up table as the clk count diff is
 diff --git a/examples/ffva/src/main.c b/examples/ffva/src/main.c
 index b232d16..75f457f 100644
 --- a/examples/ffva/src/main.c

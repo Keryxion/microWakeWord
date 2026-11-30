@@ -29,7 +29,9 @@ xflash --force --quad-spi-clock 50MHz --target-file ../examples/speech_recogniti
 
 ## Audio and detection
 
-The speaker program is 24 kHz mono. This XK-VOICE-L71 build uses the SDK’s 48 kHz I2S transport. The host resamples playback for that bus and supplies the actual speaker feed in slot 0 (left), with continuous clocks and digital silence when idle. Slot 1 may be silent or duplicate slot 0. Tile 1 decimates slot 0 to 16 kHz and uses that single reference to cancel the speaker echo separately in each of the two PDM microphones. The SDK uses one microphone during startup delay estimation. During normal operation both cleaned microphones reach the two-input interference canceller on tile 0. NS and AGC process its output, and ASR receives mono 16 kHz PCM throughout playback. The host drives playback. A native 24 kHz I2S link would require different rate conversion and codec clock settings.
+The host supplies native 24 kHz mono speaker PCM in slot 0 (left) on the XK-VOICE-L71 I2S input. Use two 32-bit slots per frame, continuous 24 kHz LRCLK and 1.536 MHz BCLK. The second input slot may carry silence or duplicate slot 0. During idle playback send digital silence and keep the clocks running.
+
+Tile 1 converts the speaker reference from 24 to 16 kHz with the XMOS 96-tap rational FIR. AEC uses that one reference to estimate a separate echo path for each 16 kHz PDM microphone. The SDK uses one mic during startup delay estimation. In normal operation both cleaned mics feed the two-input interference canceller on tile 0. The first processed channel feeds ASR at 16 kHz throughout playback. A separate FIR converts the outgoing processed audio to 24 kHz for the shared I2S bus. The host drives speaker playback.
 
 The ASR consumes 240-sample bricks. Overlapping 30 ms windows advance every 10 ms. XMath computes the real FFT. The training frontend’s Mel filterbank, noise reduction, PCAN and log stages generate 40 features per step. The interpreter runs every three feature rows. Five consecutive output scores contribute to the average and a rising crossing of the manifest cutoff emits keyword ID 1. The score uses the model’s unsigned 1/256 probability units. Sample indices describe the 150 ms decision window. The model and interpreter arena reside in tile-local SRAM.
 
@@ -47,6 +49,8 @@ On hardware, capture processed I2S output during far-end-only playback and simul
 ## Verification
 
 XTC 15.3.0 with `xmos-ai-tools==1.4.2` built the two-tile target. In an isolated XS3 simulator run, a silence brick that invoked the model took 4.03 ms and the following brick took 0.35 ms. The model runs every 30 ms. These timings exclude RTOS scheduling and the other FFVA stages.
+
+An XS3 callback replay converted 360 two-slot I2S frames to 240 DSP frames and converted 240 DSP frames back to 360 I2S frames. Both directions matched the SDK rational FIR sample for sample on the test input.
 
 A native replay using the port, the reference XMath backend and Keryxion’s local Arya benchmark triggered on 8 of 24 positive clips (9 events) and 0 of 24 negatives. The TensorFlow Lite reference interpreter with the training frontend produced the same aggregate counts at the published cutoff. This sample shows missed positives at the default operating point.
 
