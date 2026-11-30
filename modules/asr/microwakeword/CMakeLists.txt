@@ -43,7 +43,7 @@ set(model "${CMAKE_CURRENT_LIST_DIR}/model/arya-microwakeword.tflite")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${model}")
 file(READ "${model}" binary HEX)
 string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," binary "${binary}")
-file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/arya_model.c"
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/arya_model.c" CONTENT
     "const unsigned char mww_arya_model[] __attribute__((aligned(8))) = {${binary}};\n")
 target_sources(asr_microwakeword INTERFACE ${CMAKE_CURRENT_BINARY_DIR}/arya_model.c
     ${CMAKE_CURRENT_LIST_DIR}/src/microwakeword_port.c ${CMAKE_CURRENT_LIST_DIR}/src/frontend.c
