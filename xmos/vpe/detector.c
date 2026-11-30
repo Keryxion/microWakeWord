@@ -4,11 +4,18 @@
 #include "asr.h"
 #include "rtos_printf.h"
 
+#if VPE_ASR_BEAMFORM
+#include "beamform.h"
+#endif
+
 extern const unsigned char mww_arya_model[];
 enum { brick = 240 };
 typedef struct {
     unsigned sequence;
     int16_t pcm[brick];
+#if VPE_ASR_BEAMFORM
+    int16_t mic0[brick];
+#endif
 } audio_block_t;
 
 static QueueHandle_t queue;
@@ -33,7 +40,15 @@ static void detect(void *arg)
     for (;;) {
         audio_block_t block;
         xQueueReceive(queue, &block, portMAX_DELAY);
-        if (block.sequence != expected) asr_reset(ctx);
+        if (block.sequence != expected) {
+            asr_reset(ctx);
+#if VPE_ASR_BEAMFORM
+            vpe_beamform_reset();
+#endif
+        }
+#if VPE_ASR_BEAMFORM
+        vpe_beamform(block.mic0, block.pcm, brick);
+#endif
         expected = block.sequence + 1;
         asr_result_t result;
         if (asr_process(ctx, block.pcm, brick) != ASR_OK) {
@@ -61,11 +76,16 @@ void vpe_detector_start(void)
     }
 }
 
-void vpe_detector_feed(const int32_t *samples)
+void vpe_detector_feed(const int32_t *mic0, const int32_t *mic1)
 {
     if (!queue) return;
     audio_block_t block = {.sequence = sequence++};
-    for (unsigned i = 0; i < brick; ++i) block.pcm[i] = samples[i] >> 16;
+    for (unsigned i = 0; i < brick; ++i) {
+        block.pcm[i] = mic1[i] >> 16;
+#if VPE_ASR_BEAMFORM
+        block.mic0[i] = mic0[i] >> 16;
+#endif
+    }
     xQueueSend(queue, &block, 0);
 }
 

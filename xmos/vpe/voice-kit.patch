@@ -51,7 +51,7 @@ index a162c13..0bbf0ed 100644
  }
  
 diff --git a/modules/audio_pipelines/reference/fixed_delay/audio_pipeline_t1.c b/modules/audio_pipelines/reference/fixed_delay/audio_pipeline_t1.c
-index 2bb96de..bdd6ef1 100644
+index 2bb96de..560e691 100644
 --- a/modules/audio_pipelines/reference/fixed_delay/audio_pipeline_t1.c
 +++ b/modules/audio_pipelines/reference/fixed_delay/audio_pipeline_t1.c
 @@ -1,3 +1,4 @@
@@ -64,9 +64,9 @@ index 2bb96de..bdd6ef1 100644
                                     void *output_app_data)
  {
 +#ifdef VOICE_PE_MWW
-+    extern void vpe_detector_feed(const int32_t *);
++    extern void vpe_detector_feed(const int32_t *, const int32_t *);
 +    extern uint32_t vpe_detector_event(void);
-+    vpe_detector_feed(frame_data->samples[1]);
++    vpe_detector_feed(frame_data->samples[0], frame_data->samples[1]);
 +    frame_data->wake_event = vpe_detector_event();
 +#endif
      rtos_intertile_tx(intertile_ctx,
@@ -206,7 +206,7 @@ index 0624494..55d4e77 100644
      { CONFIGURATION_SERVICER_RESID_CHANNEL_0_STAGE, 1, sizeof(uint8_t), CMD_READ_WRITE },
      { CONFIGURATION_SERVICER_RESID_CHANNEL_1_STAGE, 1, sizeof(uint8_t), CMD_READ_WRITE },
 diff --git a/src/ffva/src/main.c b/src/ffva/src/main.c
-index a7b100d..4fe9d40 100644
+index a7b100d..8edbf8d 100644
 --- a/src/ffva/src/main.c
 +++ b/src/ffva/src/main.c
 @@ -1,3 +1,4 @@
@@ -214,7 +214,26 @@ index a7b100d..4fe9d40 100644
  // Copyright 2020-2023 XMOS LIMITED.
  // This Software is subject to the terms of the XMOS Public Licence: Version 1.
  
-@@ -433,6 +434,10 @@ void startup_task(void *arg)
+@@ -167,6 +168,10 @@ int audio_pipeline_output(void *output_app_data,
+         // tmp[j][0] = *(tmpptr+j+(4*frame_count));    // mic 0
+         // tmp[j][1] = *(tmpptr+j+(5*frame_count));    // mic 1
+ 
++#if VPE_RAW_MIC_RETURN
++        tmp[j][0] = tmpptr[4 * frame_count + j];
++        tmp[j][1] = tmpptr[5 * frame_count + j];
++#else
+         enum e_pipeline_processing_stages channel_0_stage = configuration_get_channel_0_stage();
+         if (channel_0_stage == PIPELINE_STAGE_NONE) {
+             // Original microphone audio
+@@ -202,6 +207,7 @@ int audio_pipeline_output(void *output_app_data,
+             // AEC+IC+NS+AGC processed audio
+             tmp[j][1] = *(tmpptr + j);
+         }
++#endif
+     }
+ 
+     // // TEST(jerry): output mic data on i2s1
+@@ -433,6 +439,10 @@ void startup_task(void *arg)
  #endif
  
      audio_pipeline_init(NULL, NULL);

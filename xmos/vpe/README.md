@@ -46,3 +46,21 @@ For other ESP32 firmware, poll XU316 address 0x42. Write the three bytes `F1 D0 
 During far-end-only playback and double-talk, measure GPIO7 LRCLK at 24 kHz and GPIO14 LRCLK at 16 kHz. Capture both return taps, count samples over time and inspect clipping, residual echo and near-end speech. Check the I2C version and confirm an Arya event during playback. Physical board behavior and DFU recovery require a hardware test.
 
 The XTC 15.2.1 XS3 replay detected keyword 1 once in an 86-brick positive recording, with score 234/256. The maximum measured inference brick took 420,989 reference ticks (4.21 ms). This replay excludes audio I/O, RTOS scheduling and acoustic effects. XTC cannot infer stack bounds through all indirect TFLM calls. The detector reserves 12 KiB of task stack; check stack high-water and minimum free heap during the board test.
+
+## Build-time calibration and beamforming
+
+The enclosure diagram labels the front speaker grille **7** and a top microphone opening **8**. Record the assembled device in its normal orientation. The front grille gives the setup an orientation; the acoustic transfer to each microphone includes the enclosure, table and room.
+
+| CMake option | Default | Effect |
+| --- | --- | --- |
+| `VPE_RAW_MIC_RETURN` | `OFF` | Send simultaneous unprocessed 16 kHz PCM from mic 0 and mic 1 on ESP32 return slots 0 and 1. This calibration build overrides the host's return-tap selections. |
+| `VPE_ASR_BEAMFORM` | `OFF` | Feed Arya from a weighted sum of the two post-AEC mics on tile 1. With this off, Arya receives post-AEC mic 1. |
+| `VPE_MIC0_Q15`, `VPE_MIC1_Q15` | empty | Two signed Q15 FIR coefficient lists at 16 kHz, newest tap first. Quote each semicolon-separated list. Both filters must have the same length, from 1 to 32. |
+
+Both switches are independent. Default, raw-only, FIR-only and raw+FIR report versions **1.3.2**, **1.3.3**, **1.3.4** and **1.3.5** respectively. The existing preview release is the default build. For each experimental image, set the host's DFU URL, MD5 and expected version to match. ESPHome compares the version on the device before flashing. When comparing two coefficient sets with the same version, install a different version between them and confirm the readback before collecting results.
+
+1. **Capture.** Configure the SDK build with `-DVPE_RAW_MIC_RETURN=ON -DVPE_ASR_BEAMFORM=OFF`, then build the same upgrade target. Record both 32-bit return slots together, at unity gain, while playing a known sweep from the internal speaker at several levels. Keep the playback source file. Repeat with an external talker or reference speaker in front and to either side. Label channel order and device orientation.
+2. **Fit.** Estimate the relative transfer from the internal speaker to the two raw mics. Fit a pair of causal FIRs that reduce that component while retaining external speech. Quantize to Q15 with headroom. The ASR worker converts each post-AEC channel to signed 16-bit PCM, convolves both channels, sums in 64 bits, rounds and saturates to 16 bits. History spans bricks and resets after dropped audio.
+3. **Compare.** Configure a separate build with `-DVPE_RAW_MIC_RETURN=OFF -DVPE_ASR_BEAMFORM=ON "-DVPE_MIC0_Q15=${MIC0_TAPS}" "-DVPE_MIC1_Q15=${MIC1_TAPS}"` using the measured lists. Compare this with the default Arya input on the same playback, near-end speech and double-talk trials. With raw return disabled, the normal host tap selectors can also capture XMOS IC output for an offline comparison. Check wake hits, false wakes, clipping, continuous sample delivery, detector queue overruns and the 15 ms scheduling budget before selecting production weights.
+
+The beamforming option applies to Arya only. The normal ESP32 voice-assistant stream continues to use the stock selectable processing taps. No production steering coefficients have been chosen.
