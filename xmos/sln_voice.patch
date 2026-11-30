@@ -189,7 +189,7 @@ index 6d01e7b..ba22c2b 100644
                  uxTaskPriorityGet(NULL),
                  NULL);
 diff --git a/modules/audio_pipelines/reference/adec/audio_pipeline_t1.c b/modules/audio_pipelines/reference/adec/audio_pipeline_t1.c
-index 77bfb4c..ee6fa7a 100644
+index 77bfb4c..4ad1b29 100644
 --- a/modules/audio_pipelines/reference/adec/audio_pipeline_t1.c
 +++ b/modules/audio_pipelines/reference/adec/audio_pipeline_t1.c
 @@ -70,14 +70,17 @@ static void stage_aec(frame_data_t *frame_data)
@@ -211,3 +211,16 @@ index 77bfb4c..ee6fa7a 100644
      memcpy(frame_data->samples, stage_1_out, AEC_MAX_Y_CHANNELS * appconfAUDIO_PIPELINE_FRAME_ADVANCE * sizeof(int32_t));
  #endif
  }
+@@ -85,7 +88,12 @@ static void stage_aec(frame_data_t *frame_data)
+ static void initialize_pipeline_stages(void)
+ {
+     aec_non_de_mode_conf.num_y_channels = 2;
++#if ASR_MICROWAKEWORD
++    // I2S slot 0 carries the mono speaker feed for both microphone echo paths.
++    aec_non_de_mode_conf.num_x_channels = 1;
++#else
+     aec_non_de_mode_conf.num_x_channels = 2;
++#endif
+     aec_non_de_mode_conf.num_main_filt_phases = AEC_MAIN_FILTER_PHASES;
+     aec_non_de_mode_conf.num_shadow_filt_phases = AEC_SHADOW_FILTER_PHASES;
+     aec_non_de_mode_conf.tdist = &aec_tdist_chans2_threads1;
