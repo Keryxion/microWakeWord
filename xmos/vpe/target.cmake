@@ -11,6 +11,7 @@ endif()
 set(defs ${FFVA_INT_COMPILE_DEFINITIONS})
 list(FILTER defs EXCLUDE REGEX "^appconfI2S_AUDIO_SAMPLE_RATE=")
 add_subdirectory(${MICROWAKEWORD_ROOT}/modules/asr/microwakeword mww)
+target_compile_definitions(mww_asr_replay PRIVATE MWW_UPLOAD_REPLAY=1)
 # The board VNR model links an older TFLM with the same public C symbols.
 foreach(symbol TfLiteTypeGetName TfLiteDelegateCreate TfLiteFloatArrayGetSizeInBytes
         TfLiteIntArrayEqual TfLiteIntArrayEqualsArray TfLiteIntArrayGetSizeInBytes)
@@ -22,7 +23,7 @@ foreach(tile 0 1)
         ${MICROWAKEWORD_ROOT}/xmos/i2s_24k.c)
     target_include_directories(${target} PRIVATE ${APP_INCLUDES} ${MICROWAKEWORD_ROOT}/xmos/vpe)
     target_compile_definitions(${target} PRIVATE ${defs} THIS_XCORE_TILE=${tile}
-        VOICE_PE_MWW=1 appconfI2S_AUDIO_SAMPLE_RATE=24000 APP_VERSION_MINOR=4 APP_VERSION_PATCH=${version_patch}
+        VOICE_PE_MWW=1 appconfI2S_AUDIO_SAMPLE_RATE=24000 APP_VERSION_MINOR=5 APP_VERSION_PATCH=${version_patch}
         VPE_RAW_MIC_RETURN=$<BOOL:${VPE_RAW_MIC_RETURN}> VPE_ASR_BEAMFORM=$<BOOL:${VPE_ASR_BEAMFORM}>)
     target_compile_options(${target} PRIVATE ${APP_COMPILER_FLAGS})
     target_link_options(${target} PRIVATE ${APP_LINK_OPTIONS})
@@ -33,6 +34,7 @@ foreach(tile 0 1)
             target_sources(${target} PRIVATE ${MICROWAKEWORD_ROOT}/xmos/vpe/beamform.c)
         endif()
         target_sources(${target} PRIVATE ${MICROWAKEWORD_ROOT}/xmos/vpe/detector.c
+            ${MICROWAKEWORD_ROOT}/xmos/vpe/model_receiver.c
             ${SOLUTION_VOICE_ROOT_PATH}/modules/asr/device_memory.c)
         target_link_libraries(${target} PRIVATE asr_microwakeword)
     endif()

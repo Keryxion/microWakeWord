@@ -1,12 +1,37 @@
 diff --git a/home-assistant-voice.yaml b/home-assistant-voice.yaml
-index 22f6976..45b9b8a 100644
+index 22f6976..ee2a519 100644
 --- a/home-assistant-voice.yaml
 +++ b/home-assistant-voice.yaml
-@@ -107,6 +107,35 @@ logger:
+@@ -107,6 +107,60 @@ logger:
  
  api:
    id: api_id
 +  actions:
++    - action: wake_model_begin
++      variables:
++        label: string
++        size_bytes: int
++        crc32: int
++        cutoff_q16: int
++        window: int
++      then:
++        - api.respond:
++            success: !lambda return id(boot_wake).begin_upload(label, size_bytes, uint32_t(crc32), cutoff_q16, window);
++    - action: wake_model_chunk
++      variables:
++        offset: int
++        hex_data: string
++      then:
++        - api.respond:
++            success: !lambda return id(boot_wake).chunk(offset, hex_data);
++    - action: wake_model_save
++      then:
++        - api.respond:
++            success: !lambda return id(boot_wake).save();
++    - action: wake_model_clear
++      then:
++        - api.respond:
++            success: !lambda return id(boot_wake).clear_saved();
 +    - action: set_beam_profile
 +      variables:
 +        external_jack: bool
@@ -38,7 +63,7 @@ index 22f6976..45b9b8a 100644
    on_client_connected:
      - script.execute: control_leds
    on_client_disconnected:
-@@ -117,6 +146,46 @@ ota:
+@@ -117,6 +171,47 @@ ota:
    - platform: esphome
      id: ota_esphome
  
@@ -79,13 +104,14 @@ index 22f6976..45b9b8a 100644
 +              kit.read(response, sizeof(response)) != i2c::ERROR_OK || response[0]) return;
 +          uint16_t sequence = response[3] | (uint16_t(response[4]) << 8);
 +          static uint16_t previous = sequence;
-+          if (sequence != previous && response[1] == 1) id(handle_local_wake).execute("Arya");
++          if (sequence != previous && response[1] == 1 && id(boot_wake).ready())
++            id(handle_local_wake).execute(id(boot_wake).label());
 +          previous = sequence;
 +
  i2c:
    - id: internal_i2c
      sda: GPIO5
-@@ -129,6 +198,14 @@ psram:
+@@ -129,6 +224,14 @@ psram:
    ignore_not_found: false  # The VPE has PSRAM, so this is safe. Allows configuring WiFi driver to use more resources (done automatically by the speaker media player)
  
  globals:
@@ -100,7 +126,7 @@ index 22f6976..45b9b8a 100644
    # Global index for our LEDs. So that switching between different animation does not lead to unwanted effects.
    - id: global_led_animation_index
      type: int
-@@ -1064,6 +1141,60 @@ event:
+@@ -1064,6 +1167,60 @@ event:
        - easter_egg_press
  
  script:
@@ -161,7 +187,7 @@ index 22f6976..45b9b8a 100644
    # Master script controlling the LEDs, based on different conditions : initialization in progress, wifi and api connected and voice assistant phase.
    # For the sake of simplicity and re-usability, the script calls child scripts defined below.
    # This script will be called every time one of these conditions is changing.
-@@ -1591,13 +1722,13 @@ speaker:
+@@ -1591,13 +1748,13 @@ speaker:
    # Hardware speaker output
    - platform: i2s_audio
      id: i2s_audio_speaker
@@ -177,7 +203,7 @@ index 22f6976..45b9b8a 100644
      timeout: never
      buffer_duration: 100ms
      audio_dac: aic3204_dac
-@@ -1606,7 +1737,7 @@ speaker:
+@@ -1606,7 +1763,7 @@ speaker:
    - platform: mixer
      id: mixing_speaker
      output_speaker: i2s_audio_speaker
@@ -186,7 +212,7 @@ index 22f6976..45b9b8a 100644
      task_stack_in_psram: true
      source_speakers:
        - id: announcement_mixing_input
-@@ -1618,12 +1749,12 @@ speaker:
+@@ -1618,12 +1775,12 @@ speaker:
    - platform: resampler
      id: announcement_resampling_speaker
      output_speaker: announcement_mixing_input
@@ -201,7 +227,7 @@ index 22f6976..45b9b8a 100644
      bits_per_sample: 16
  
  sendspin:
-@@ -1687,15 +1818,15 @@ media_player:
+@@ -1687,15 +1844,15 @@ media_player:
      announcement_pipeline:
        format: FLAC     # FLAC is the least processor intensive codec
        num_channels: 1  # Stereo audio is unnecessary for announcements
@@ -220,27 +246,36 @@ index 22f6976..45b9b8a 100644
        speaker: media_resampling_speaker
        sources:
          - http_media_source
-@@ -1734,12 +1865,16 @@ voice_kit:
+@@ -1729,17 +1886,25 @@ media_player:
+               decibel_reduction: 0
+               duration: 1.0s
+ 
++xmos_wake:
++  id: boot_wake
++  voice_kit_id: voice_kit_component
++
+ voice_kit:
+   id: voice_kit_component
    i2c_id: internal_i2c
    reset_pin: GPIO4
    firmware:
 -    url: https://github.com/esphome/voice-kit-xmos-firmware/releases/download/v1.3.1/ffva_v1.3.1_upgrade.bin
 -    version: "1.3.1"
 -    md5: 964635c5bf125529dab14a2472a15401
-+    url: https://github.com/Keryxion/microWakeWord/releases/download/vpe-xu316-preview.2/example_voice_pe_microwakeword_upgrade.bin
-+    version: "1.4.0"
-+    md5: dfdd790b2cad57a5bcde6904a306a33f
++    url: https://github.com/Keryxion/microWakeWord/releases/download/vpe-xu316-preview.3/example_voice_pe_microwakeword_upgrade.bin
++    version: "1.5.0"
++    md5: f2f7214bdeae38a69b3dc5ad94a894f1
  
  # Sendspin related components are pinned to specific commits for reproducible builds
  external_components:
 +  - source:
 +      type: local
 +      path: vpe-components
-+    components: [aic3204]
++    components: [aic3204, xmos_wake]
    - source:
        type: git
        url: https://github.com/esphome/home-assistant-voice-pe
-@@ -1781,55 +1916,9 @@ micro_wake_word:
+@@ -1781,55 +1946,9 @@ micro_wake_word:
        internal: true
    vad:
    on_wake_word_detected:

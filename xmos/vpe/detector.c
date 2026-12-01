@@ -8,7 +8,8 @@
 #include "beamform.h"
 #endif
 
-extern const unsigned char mww_arya_model[];
+#include "model_upload.h"
+#include "mww_settings.h"
 enum { brick = 240 };
 typedef struct {
     unsigned sequence;
@@ -30,7 +31,11 @@ static devmem_manager_t memory = {.malloc = allocate, .free = release};
 
 static void detect(void *arg)
 {
-    asr_port_t ctx = asr_init((int32_t *)mww_arya_model, NULL, &memory);
+    model_manifest_t manifest;
+    int32_t *model = vpe_model_receive(&manifest);
+    asr_port_t ctx = model ? asr_init(model, NULL, &memory) : NULL;
+    if (ctx) mww_settings(ctx, manifest.cutoff_q16, manifest.window);
+    vpe_model_finished(ctx != NULL);
     if (!ctx) {
         asr_printf("Voice PE ASR initialization failed\n");
         vTaskDelete(NULL);
@@ -76,8 +81,13 @@ void vpe_detector_start(void)
     queue = xQueueCreate(3, sizeof(audio_block_t));
     // XTC cannot infer the recursive MicroInterpreterGraph stack bound.
     const size_t stack = configMINIMAL_STACK_SIZE + 2816;
-    if (queue && xTaskCreate(detect, "microWakeWord", stack, NULL,
+    if (!queue) {
+        vpe_model_finished(0);
+        return;
+    }
+    if (xTaskCreate(detect, "microWakeWord", stack, NULL,
                              tskIDLE_PRIORITY + 1, NULL) != pdPASS) {
+        vpe_model_finished(0);
         vQueueDelete(queue);
         queue = NULL;
     }
@@ -85,7 +95,7 @@ void vpe_detector_start(void)
 
 void vpe_detector_feed(const int32_t *mic0, const int32_t *mic1)
 {
-    if (!queue) return;
+    if (!queue || vpe_model_state() != MODEL_READY) return;
     audio_block_t block = {.sequence = sequence++};
     for (unsigned i = 0; i < brick; ++i) {
         block.pcm[i] = mic1[i] >> 16;

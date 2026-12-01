@@ -51,7 +51,7 @@ target_sources(asr_microwakeword INTERFACE ${CMAKE_CURRENT_BINARY_DIR}/arya_mode
 foreach(source window frontend filterbank log_lut log_scale noise_reduction pcan_gain_control)
     target_sources(asr_microwakeword INTERFACE "${front}/${source}.cc")
 endforeach()
-target_include_directories(asr_microwakeword INTERFACE ${features})
+target_include_directories(asr_microwakeword INTERFACE ${features} ${CMAKE_CURRENT_LIST_DIR}/src)
 target_link_libraries(asr_microwakeword INTERFACE mww_inference lib_xcore_math)
 
 target_include_directories(asr_microwakeword INTERFACE ${SOLUTION_VOICE_ROOT_PATH}/modules/asr)

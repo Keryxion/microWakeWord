@@ -20,7 +20,17 @@ static void release(void *p) {
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     devmem_manager_t memory = {.malloc = acquire, .free = release};
-    asr_port_t ctx = asr_init((int32_t *)mww_arya_model, NULL, &memory);
+#ifdef MWW_UPLOAD_REPLAY
+    // stdin: little-endian model size, model bytes, then optional PCM bricks.
+    static uint8_t uploaded[65536] __attribute__((aligned(8)));
+    uint32_t size;
+    if (fread(&size, sizeof(size), 1, stdin) != 1 || size < 12 || size > sizeof(uploaded) ||
+        fread(uploaded, 1, size, stdin) != size) return 1;
+    int32_t *model = (int32_t *)uploaded;
+#else
+    int32_t *model = (int32_t *)mww_arya_model;
+#endif
+    asr_port_t ctx = asr_init(model, NULL, &memory);
     if (!ctx) return 1;
     asr_printf("microWakeWord initialized\n");
     int16_t brick[240] = {0};
