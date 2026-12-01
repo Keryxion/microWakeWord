@@ -1,0 +1,24 @@
+diff --git a/esphome/components/aic3204/aic3204.cpp b/esphome/components/aic3204/aic3204.cpp
+index 0ba960f..1400e67 100644
+--- a/esphome/components/aic3204/aic3204.cpp
++++ b/esphome/components/aic3204/aic3204.cpp
+@@ -22,7 +22,7 @@ void AIC3204::setup() {
+   ERROR_CHECK(this->write_byte(AIC3204_SW_RST, 0x01), "Software reset failed");
+   // *** Program clock settings ***
+   // Default is CODEC_CLKIN is from MCLK pin. Don't need to change this.
+-  // MDAC*NDAC*FOSR*48Khz = mClk (24.576 MHz when the XMOS is expecting 48kHz audio)
++  // MDAC * NDAC * DOSR * 24 kHz = 24.576 MHz on Voice PE
+   // (See page 51 of https://www.ti.com/lit/ml/slaa557/slaa557.pdf)
+   // We do need MDAC*DOSR/32 >= the resource compute level for the processing block
+   // So here 2*128/32 = 8, which is equal to processing block 1 's resource compute
+@@ -31,8 +31,8 @@ void AIC3204::setup() {
+ 
+   // Power up NDAC and set to 2
+   ERROR_CHECK(this->write_byte(AIC3204_NDAC, 0x82), "Set NDAC failed");
+-  // Power up MDAC and set to 2
+-  ERROR_CHECK(this->write_byte(AIC3204_MDAC, 0x82), "Set MDAC failed");
++  // Power up MDAC and set to 4 for 24 kHz playback
++  ERROR_CHECK(this->write_byte(AIC3204_MDAC, 0x84), "Set MDAC failed");
+   // Program DOSR = 128
+   ERROR_CHECK(this->write_byte(AIC3204_DOSR, 0x80), "Set DOSR failed");
+   // Set Audio Interface Config: I2S, 32 bits, DOUT always driving

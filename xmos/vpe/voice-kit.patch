@@ -1,0 +1,356 @@
+diff --git a/modules/audio_pipelines/reference/fixed_delay/audio_pipeline_dsp.h b/modules/audio_pipelines/reference/fixed_delay/audio_pipeline_dsp.h
+index 8c37f01..ceda448 100644
+--- a/modules/audio_pipelines/reference/fixed_delay/audio_pipeline_dsp.h
++++ b/modules/audio_pipelines/reference/fixed_delay/audio_pipeline_dsp.h
+@@ -1,3 +1,4 @@
++// Modified by Keryxion on 2026-11-29 for the Voice PE microWakeWord target.
+ // Copyright 2022-2023 XMOS LIMITED.
+ // This Software is subject to the terms of the XMOS Public Licence: Version 1.
+ 
+@@ -17,7 +18,11 @@
+ 
+ /* AEC config */
+ #define AEC_MAX_Y_CHANNELS   (AP_MAX_Y_CHANNELS)
+-#define AEC_MAX_X_CHANNELS   (AP_MAX_X_CHANNELS)
++#ifdef VOICE_PE_MWW
++#define AEC_MAX_X_CHANNELS 1
++#else
++#define AEC_MAX_X_CHANNELS (AP_MAX_X_CHANNELS)
++#endif
+ #define AEC_MAIN_FILTER_PHASES    (10)
+ #define AEC_SHADOW_FILTER_PHASES    (5)
+ 
+@@ -48,6 +53,10 @@ typedef struct {
+     float_s32_t max_ref_energy;
+     float_s32_t aec_corr_factor;
+     int32_t ref_active_flag;
++#ifdef VOICE_PE_MWW
++    uint32_t wake_event;
++    uint8_t model_state;
++#endif
+ } frame_data_t;
+ 
+ typedef struct stage_delay_ctx {
+diff --git a/modules/audio_pipelines/reference/fixed_delay/audio_pipeline_t0.c b/modules/audio_pipelines/reference/fixed_delay/audio_pipeline_t0.c
+index a162c13..32eb3f0 100644
+--- a/modules/audio_pipelines/reference/fixed_delay/audio_pipeline_t0.c
++++ b/modules/audio_pipelines/reference/fixed_delay/audio_pipeline_t0.c
+@@ -1,3 +1,4 @@
++// Modified by Keryxion on 2026-11-29 for the Voice PE microWakeWord target.
+ // Copyright 2022-2023 XMOS LIMITED.
+ // This Software is subject to the terms of the XMOS Public Licence: Version 1.
+ 
+@@ -62,6 +63,10 @@ static void *audio_pipeline_input_i(void *input_app_data)
+             frame_data,
+             bytes_received);
+ 
++#ifdef VOICE_PE_MWW
++    extern void configuration_push_wake_event(uint32_t, uint8_t);
++    configuration_push_wake_event(frame_data->wake_event, frame_data->model_state);
++#endif
+     return frame_data;
+ }
+ 
+diff --git a/modules/audio_pipelines/reference/fixed_delay/audio_pipeline_t1.c b/modules/audio_pipelines/reference/fixed_delay/audio_pipeline_t1.c
+index 2bb96de..66b4184 100644
+--- a/modules/audio_pipelines/reference/fixed_delay/audio_pipeline_t1.c
++++ b/modules/audio_pipelines/reference/fixed_delay/audio_pipeline_t1.c
+@@ -1,3 +1,4 @@
++// Modified by Keryxion on 2026-11-29 for the Voice PE microWakeWord target.
+ // Copyright 2022-2023 XMOS LIMITED.
+ // This Software is subject to the terms of the XMOS Public Licence: Version 1.
+ 
+@@ -54,6 +55,14 @@ static void *audio_pipeline_input_i(void *input_app_data)
+ static int audio_pipeline_output_i(frame_data_t *frame_data,
+                                    void *output_app_data)
+ {
++#ifdef VOICE_PE_MWW
++    extern void vpe_detector_feed(const int32_t *, const int32_t *);
++    extern uint32_t vpe_detector_event(void);
++    vpe_detector_feed(frame_data->samples[0], frame_data->samples[1]);
++    extern uint8_t vpe_model_state(void);
++    frame_data->model_state = vpe_model_state();
++    frame_data->wake_event = vpe_detector_event();
++#endif
+     rtos_intertile_tx(intertile_ctx,
+                       appconfAUDIOPIPELINE_PORT,
+                       frame_data,
+diff --git a/src/ffva/bsp_config/NC-VOICE-KIT/platform/platform_start.c b/src/ffva/bsp_config/NC-VOICE-KIT/platform/platform_start.c
+index 8d4147d..2a5e180 100644
+--- a/src/ffva/bsp_config/NC-VOICE-KIT/platform/platform_start.c
++++ b/src/ffva/bsp_config/NC-VOICE-KIT/platform/platform_start.c
+@@ -1,3 +1,4 @@
++// Modified by Keryxion on 2026-11-29 for the Voice PE microWakeWord target.
+ // Copyright 2022-2023 XMOS LIMITED.
+ // This Software is subject to the terms of the XMOS Public Licence: Version 1.
+ 
+@@ -147,6 +148,10 @@ static void i2s_start(void)
+     rtos_i2s_rpc_config(i2s1_ctx, appconfI2S_RPC_PORT, appconfI2S_RPC_PRIORITY);
+ #endif
+ #if ON_TILE(I2S_TILE_NO)
++#if defined(VOICE_PE_MWW) && appconfI2S_AUDIO_SAMPLE_RATE == 24000
++    extern void mww_i2s_24k_enable(rtos_i2s_t *);
++    mww_i2s_24k_enable(i2s1_ctx);
++#endif
+     if (appconfI2S_AUDIO_SAMPLE_RATE == 3*appconfAUDIO_PIPELINE_SAMPLE_RATE) {
+         i2s_rate_conversion_enable();
+     }
+diff --git a/src/ffva/ffva.cmake b/src/ffva/ffva.cmake
+index 22371b9..a2135c0 100644
+--- a/src/ffva/ffva.cmake
++++ b/src/ffva/ffva.cmake
+@@ -1,3 +1,4 @@
++# Modified by Keryxion on 2026-11-29 for the Voice PE microWakeWord target.
+ #**********************
+ # Gather Sources
+ #**********************
+@@ -86,6 +87,9 @@ endif()
+ # XMOS Example Design Targets
+ #**********************
+ include(${CMAKE_CURRENT_LIST_DIR}/ffva_int.cmake)
++if(MICROWAKEWORD_ROOT)
++    include(${MICROWAKEWORD_ROOT}/xmos/vpe/target.cmake)
++endif()
+ include(${CMAKE_CURRENT_LIST_DIR}/ffva_ua.cmake)
+ 
+ #**********************
+diff --git a/src/ffva/src/FreeRTOSConfig.h b/src/ffva/src/FreeRTOSConfig.h
+index a7457ee..b6c94ec 100644
+--- a/src/ffva/src/FreeRTOSConfig.h
++++ b/src/ffva/src/FreeRTOSConfig.h
+@@ -1,3 +1,4 @@
++// Modified by Keryxion on 2026-11-29 for the Voice PE microWakeWord target.
+ // Copyright 2022-2023 XMOS LIMITED.
+ // This Software is subject to the terms of the XMOS Public Licence: Version 1.
+ #ifndef FREERTOS_CONFIG_H
+@@ -49,8 +50,12 @@ your application. */
+ #define configTOTAL_HEAP_SIZE                   180*1024
+ #endif
+ #if ON_TILE(1)
++#ifdef VOICE_PE_MWW
++#define configTOTAL_HEAP_SIZE                   (148 * 1024)
++#else
+ #define configTOTAL_HEAP_SIZE                   128*1024
+ #endif
++#endif
+ #define configAPPLICATION_ALLOCATED_HEAP        0
+ 
+ /* Hook function related definitions. */
+diff --git a/src/ffva/src/configuration/configuration_servicer.c b/src/ffva/src/configuration/configuration_servicer.c
+index 5e8a79b..bfab75b 100644
+--- a/src/ffva/src/configuration/configuration_servicer.c
++++ b/src/ffva/src/configuration/configuration_servicer.c
+@@ -1,3 +1,4 @@
++// Modified by Keryxion on 2026-11-29 for the Voice PE microWakeWord target.
+ #define DEBUG_UNIT CONFIGURATION_SERVICER
+ #ifndef DEBUG_PRINT_ENABLE_CONFIGURATION_SERVICER
+ #define DEBUG_PRINT_ENABLE_CONFIGURATION_SERVICER 1
+@@ -13,6 +14,29 @@
+ #include "servicer.h"
+ #include "configuration_servicer.h"
+ #include "configuration_common.h"
++#ifdef VOICE_PE_MWW
++#include "platform/driver_instances.h"
++#endif
++
++#if VPE_ASR_BEAMFORM && ON_TILE(0)
++#include "beam_profile.h"
++#include "platform/driver_instances.h"
++static vpe_profile_t accepted_profile;
++#endif
++
++#ifdef VOICE_PE_MWW
++static uint32_t last_wake_event;
++static model_manifest_t boot_model;
++static uint32_t cursor;
++static uint8_t boot_state, model_result = MODEL_WAITING;
++void configuration_push_wake_event(uint32_t event, uint8_t detector_state)
++{
++    taskENTER_CRITICAL();
++    last_wake_event = event;
++    model_result = detector_state;
++    taskEXIT_CRITICAL();
++}
++#endif
+ 
+ static uint8_t vnr_value = 0;
+ 
+@@ -79,6 +103,29 @@ control_ret_t configuration_servicer_read_cmd(control_resource_info_t *res_info,
+     // For read commands, payload[0] is reserved from status.
+     switch (cmd_id)
+     {
++#if defined(VOICE_PE_MWW) && ON_TILE(0)
++        case MODEL_STATUS:
++            if (payload_len != 6) return CONTROL_BAD_COMMAND;
++            taskENTER_CRITICAL();
++            payload[1] = model_result ? model_result : boot_state;
++            taskEXIT_CRITICAL();
++            memcpy(payload + 2, &cursor, sizeof(cursor));
++            break;
++        case CONFIGURATION_SERVICER_RESID_WAKE_EVENT: {
++            if (payload_len != 5) return CONTROL_BAD_COMMAND;
++            taskENTER_CRITICAL();
++            uint32_t event = last_wake_event;
++            taskEXIT_CRITICAL();
++            memcpy(payload + 1, &event, sizeof(event));
++            break;
++        }
++#endif
++#if VPE_ASR_BEAMFORM && ON_TILE(0)
++        case CONFIGURATION_SERVICER_RESID_FIR:
++            if (payload_len != 1 + sizeof(accepted_profile)) return CONTROL_BAD_COMMAND;
++            memcpy(payload + 1, &accepted_profile, sizeof(accepted_profile));
++            break;
++#endif
+         case CONFIGURATION_SERVICER_RESID_VNR_VALUE:
+         {
+             // rtos_printf("CONFIGURATION_SERVICER_RESID_VNR\n");
+@@ -120,6 +167,47 @@ control_ret_t configuration_servicer_write_cmd(control_resource_info_t *res_info
+ 
+     switch (cmd_id)
+     {
++#if defined(VOICE_PE_MWW) && ON_TILE(0)
++        case MODEL_BEGIN: {
++            if (payload_len != 16) return CONTROL_BAD_COMMAND;
++            model_manifest_t m = {upload_u32(payload), upload_u32(payload + 4),
++                                  upload_u32(payload + 8), upload_u32(payload + 12)};
++            if (m.size < 12 || m.size > MODEL_CAPACITY || !m.window || m.window > 32 ||
++                !m.cutoff_q16 || m.cutoff_q16 > 65536) return CONTROL_BAD_COMMAND;
++            taskENTER_CRITICAL();
++            uint8_t result = model_result;
++            taskEXIT_CRITICAL();
++            if (result == MODEL_REJECTED || result == MODEL_WAITING) return CONTROL_BAD_COMMAND;
++            if (boot_state != MODEL_IDLE)
++                return memcmp(&m, &boot_model, sizeof(m)) ? CONTROL_BAD_COMMAND : CONTROL_SUCCESS;
++            boot_model = m;
++            boot_state = MODEL_RECEIVING;
++            rtos_intertile_tx(intertile_ctx, MODEL_PORT, &m, sizeof(m));
++            break;
++        }
++        case MODEL_DATA: {
++            if (payload_len < 5 || payload_len > MODEL_CHUNK + 4) return CONTROL_BAD_COMMAND;
++            uint32_t offset = upload_u32(payload);
++            size_t count = payload_len - 4;
++            if (offset < cursor && count <= cursor - offset) break;
++            if (boot_state != MODEL_RECEIVING || offset != cursor ||
++                count > boot_model.size - cursor) return CONTROL_BAD_COMMAND;
++            cursor += count;
++            if (cursor == boot_model.size) boot_state = MODEL_STARTING;
++            rtos_intertile_tx(intertile_ctx, MODEL_PORT, (void *)(payload + 4), count);
++            break;
++        }
++#endif
++#if VPE_ASR_BEAMFORM && ON_TILE(0)
++        case CONFIGURATION_SERVICER_RESID_FIR:
++            if (payload_len != sizeof(accepted_profile) || payload[0] > vpe_max_taps)
++                return CONTROL_BAD_COMMAND;
++            if (memcmp(&accepted_profile, payload, payload_len) != 0) {
++                memcpy(&accepted_profile, payload, payload_len);
++                rtos_intertile_tx(intertile_ctx, vpe_profile_port, &accepted_profile, payload_len);
++            }
++            break;
++#endif
+         case CONFIGURATION_SERVICER_RESID_CHANNEL_0_STAGE:
+         {
+             if (payload_len == 1)
+diff --git a/src/ffva/src/configuration/configuration_servicer.h b/src/ffva/src/configuration/configuration_servicer.h
+index 0624494..8be78c5 100644
+--- a/src/ffva/src/configuration/configuration_servicer.h
++++ b/src/ffva/src/configuration/configuration_servicer.h
+@@ -1,3 +1,4 @@
++// Modified by Keryxion on 2026-11-29 for the Voice PE microWakeWord target.
+ #pragma once
+ 
+ #include "servicer.h"
+@@ -10,10 +11,30 @@
+ #define CONFIGURATION_SERVICER_RESID_CHANNEL_0_STAGE    0x30
+ #define CONFIGURATION_SERVICER_RESID_CHANNEL_1_STAGE    0x40
+ 
+-#define NUM_CONFIGURATION_SERVICER_RESID_CMDS           3
++#ifdef VOICE_PE_MWW
++#include "model_upload.h"
++#define CONFIGURATION_SERVICER_RESID_WAKE_EVENT 0x50
++#if VPE_ASR_BEAMFORM
++#define CONFIGURATION_SERVICER_RESID_FIR 0x51
++#define NUM_CONFIGURATION_SERVICER_RESID_CMDS 8
++#else
++#define NUM_CONFIGURATION_SERVICER_RESID_CMDS 7
++#endif
++#else
++#define NUM_CONFIGURATION_SERVICER_RESID_CMDS 3
++#endif
+ 
+ static control_cmd_info_t configuration_servicer_resid_cmd_map[] =
+ {
++#ifdef VOICE_PE_MWW
++#if VPE_ASR_BEAMFORM
++    { CONFIGURATION_SERVICER_RESID_FIR, 1, 129, CMD_READ_WRITE },
++#endif
++    { MODEL_STATUS, 1, 5, CMD_READ_ONLY },
++    { MODEL_BEGIN, 1, 16, CMD_WRITE_ONLY },
++    { MODEL_DATA, 1, MODEL_CHUNK + 4, CMD_WRITE_ONLY },
++    { CONFIGURATION_SERVICER_RESID_WAKE_EVENT, 1, sizeof(uint32_t), CMD_READ_ONLY },
++#endif
+     { CONFIGURATION_SERVICER_RESID_VNR_VALUE, 1, sizeof(uint8_t), CMD_READ_ONLY },
+     { CONFIGURATION_SERVICER_RESID_CHANNEL_0_STAGE, 1, sizeof(uint8_t), CMD_READ_WRITE },
+     { CONFIGURATION_SERVICER_RESID_CHANNEL_1_STAGE, 1, sizeof(uint8_t), CMD_READ_WRITE },
+diff --git a/src/ffva/src/main.c b/src/ffva/src/main.c
+index a7b100d..8edbf8d 100644
+--- a/src/ffva/src/main.c
++++ b/src/ffva/src/main.c
+@@ -1,3 +1,4 @@
++// Modified by Keryxion on 2026-11-29 for the Voice PE microWakeWord target.
+ // Copyright 2020-2023 XMOS LIMITED.
+ // This Software is subject to the terms of the XMOS Public Licence: Version 1.
+ 
+@@ -167,6 +168,10 @@ int audio_pipeline_output(void *output_app_data,
+         // tmp[j][0] = *(tmpptr+j+(4*frame_count));    // mic 0
+         // tmp[j][1] = *(tmpptr+j+(5*frame_count));    // mic 1
+ 
++#if VPE_RAW_MIC_RETURN
++        tmp[j][0] = tmpptr[4 * frame_count + j];
++        tmp[j][1] = tmpptr[5 * frame_count + j];
++#else
+         enum e_pipeline_processing_stages channel_0_stage = configuration_get_channel_0_stage();
+         if (channel_0_stage == PIPELINE_STAGE_NONE) {
+             // Original microphone audio
+@@ -202,6 +207,7 @@ int audio_pipeline_output(void *output_app_data,
+             // AEC+IC+NS+AGC processed audio
+             tmp[j][1] = *(tmpptr + j);
+         }
++#endif
+     }
+ 
+     // // TEST(jerry): output mic data on i2s1
+@@ -433,6 +439,10 @@ void startup_task(void *arg)
+ #endif
+ 
+     audio_pipeline_init(NULL, NULL);
++#if defined(VOICE_PE_MWW) && ON_TILE(1)
++    extern void vpe_detector_start(void);
++    vpe_detector_start();
++#endif
+ 
+     mem_analysis();
+ }
+diff --git a/src/ffva/src/usb/usb_descriptors.c b/src/ffva/src/usb/usb_descriptors.c
+index 6de656d..c3a14e5 100644
+--- a/src/ffva/src/usb/usb_descriptors.c
++++ b/src/ffva/src/usb/usb_descriptors.c
+@@ -1,3 +1,4 @@
++// Modified by Keryxion on 2026-11-29 for the Voice PE microWakeWord target.
+ /*
+  * The MIT License (MIT)
+  *
+@@ -44,7 +45,11 @@
+ #define PRODUCT_STR     "ESPHome Voice Kit"
+ #define VENDOR_STR      "Seeed Studio"
+ // should same as APP_VERSION_MAJOR APP_VERSION_MINOR APP_VERSION_PATCH
++#ifdef VOICE_PE_MWW
++#define FIRMWARE_VERSION (0x0100 + (APP_VERSION_MINOR << 4) + APP_VERSION_PATCH)
++#else
+ #define FIRMWARE_VERSION 0x0131 // for i2s firmware, start from v1.0.0
++#endif
+ 
+ //--------------------------------------------------------------------+
+ // Device Descriptors

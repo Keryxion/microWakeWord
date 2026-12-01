@@ -1,0 +1,293 @@
+diff --git a/examples/ffva/bsp_config/XK_VOICE_L71/platform/platform_init.c b/examples/ffva/bsp_config/XK_VOICE_L71/platform/platform_init.c
+index c06b729..605ad5a 100644
+--- a/examples/ffva/bsp_config/XK_VOICE_L71/platform/platform_init.c
++++ b/examples/ffva/bsp_config/XK_VOICE_L71/platform/platform_init.c
+@@ -32,7 +32,7 @@ static void flash_init(void)
+ // Flash fast read is used for reading the WW model in the INT device,
+ // normal read is used for the DFU in the UA device.
+ // The two read mechanisms are not compatible, so we must choose them at initialization.
+-#if !appconfUSB_ENABLED && appconfINTENT_ENABLED
++#if !appconfUSB_ENABLED && appconfINTENT_ENABLED && !ASR_MICROWAKEWORD
+     rtos_qspi_flash_fast_read_init(
+             qspi_flash_ctx,
+             FLASH_CLKBLK,
+diff --git a/examples/ffva/bsp_config/XK_VOICE_L71/platform/platform_start.c b/examples/ffva/bsp_config/XK_VOICE_L71/platform/platform_start.c
+index ec85830..2fe0d33 100644
+--- a/examples/ffva/bsp_config/XK_VOICE_L71/platform/platform_start.c
++++ b/examples/ffva/bsp_config/XK_VOICE_L71/platform/platform_start.c
+@@ -20,6 +20,9 @@
+ #include "device_control_i2c.h"
+ 
+ extern void i2s_rate_conversion_enable(void);
++#if ASR_MICROWAKEWORD
++extern void mww_i2s_24k_enable(rtos_i2s_t *ctx);
++#endif
+ 
+ static void gpio_start(void)
+ {
+@@ -115,9 +118,13 @@ static void i2s_start(void)
+     rtos_i2s_rpc_config(i2s_ctx, appconfI2S_RPC_PORT, appconfI2S_RPC_PRIORITY);
+ #endif
+ #if ON_TILE(I2S_TILE_NO)
++#if ASR_MICROWAKEWORD
++    mww_i2s_24k_enable(i2s_ctx);
++#else
+     if (appconfI2S_AUDIO_SAMPLE_RATE == 3*appconfAUDIO_PIPELINE_SAMPLE_RATE) {
+         i2s_rate_conversion_enable();
+     }
++#endif
+ 
+     rtos_i2s_start(
+             i2s_ctx,
+diff --git a/examples/ffva/bsp_config/dac/dac3101/dac3101.c b/examples/ffva/bsp_config/dac/dac3101/dac3101.c
+index 9c27aad..f4f87a1 100644
+--- a/examples/ffva/bsp_config/dac/dac3101/dac3101.c
++++ b/examples/ffva/bsp_config/dac/dac3101/dac3101.c
+@@ -17,17 +17,18 @@ int dac3101_init(uint32_t sample_rate)
+ {
+     dac3101_codec_reset();
+ 
+-    xassert((sample_rate == 16000) || (sample_rate == 48000));
++    xassert((sample_rate == 16000) || (sample_rate == 24000) || (sample_rate == 48000));
+ 
+     // This setup is for 1.024MHz in (BCLK), PLL of 98.304MHz 24.576MHz out and fs of 16kHz or
+     // or 3.072MHz BCLK, PLL of 98.304MHz 24.576MHz out and fs of 48kHz
+     const unsigned PLLP = 1;
+     const unsigned PLLR = 4;
+-    const unsigned PLLJ = (sample_rate == 16000) ? 24 : 8;
++    // 64 BCLK ticks/frame. All three rates use the same 98.304 MHz PLL.
++    const unsigned PLLJ = 384000 / sample_rate;
+     const unsigned PLLD = 0;
+     const unsigned NDAC = 4;
+     const unsigned MDAC = (sample_rate == 16000) ? 6 : 4;
+-    const unsigned DOSR = (sample_rate == 16000) ? 256 : 128;
++    const unsigned DOSR = 98304000 / (NDAC * MDAC * sample_rate);
+ 
+ 	if (
+ 		// Set register page to 0
+diff --git a/examples/ffva/ffva.cmake b/examples/ffva/ffva.cmake
+index f7637dd..8690d17 100644
+--- a/examples/ffva/ffva.cmake
++++ b/examples/ffva/ffva.cmake
+@@ -86,6 +86,9 @@ endif()
+ # XMOS Example Design Targets
+ #**********************
+ include(${CMAKE_CURRENT_LIST_DIR}/ffva_int.cmake)
++if(MICROWAKEWORD_ROOT)
++    include(${MICROWAKEWORD_ROOT}/xmos/ffva_int_microwakeword.cmake)
++endif()
+ include(${CMAKE_CURRENT_LIST_DIR}/ffva_int_cyberon.cmake)
+ include(${CMAKE_CURRENT_LIST_DIR}/ffva_ua.cmake)
+ 
+diff --git a/examples/ffva/src/app_conf.h b/examples/ffva/src/app_conf.h
+index 69150bd..e989dc2 100644
+--- a/examples/ffva/src/app_conf.h
++++ b/examples/ffva/src/app_conf.h
+@@ -248,7 +248,7 @@
+ #define appconfLRCLK_NOMINAL_HZ     appconfI2S_AUDIO_SAMPLE_RATE
+ #define appconfBCLK_NOMINAL_HZ      (appconfLRCLK_NOMINAL_HZ * 64)
+ #define PLL_RATIO                   (MIC_ARRAY_CONFIG_MCLK_FREQ / appconfLRCLK_NOMINAL_HZ)
+-#define PLL_CONTROL_LOOP_COUNT_INT  512  // How many refclk ticks (LRCLK) per control loop iteration. Aim for ~100Hz
++#define PLL_CONTROL_LOOP_COUNT_INT  (appconfI2S_AUDIO_SAMPLE_RATE == 24000 ? 256 : 512)  // How many refclk ticks (LRCLK) per control loop iteration. Aim for ~100Hz
+ #define PLL_PPM_RANGE               1000 // Max allowable diff in clk count. For the PID constants we
+                                          // have chosen, this number should be larger than the number
+                                          // of elements in the look up table as the clk count diff is
+diff --git a/examples/ffva/src/main.c b/examples/ffva/src/main.c
+index b232d16..75f457f 100644
+--- a/examples/ffva/src/main.c
++++ b/examples/ffva/src/main.c
+@@ -239,14 +239,7 @@ int audio_pipeline_output(void *output_app_data,
+ #endif
+ #if appconfINTENT_ENABLED
+ 
+-    int32_t ww_samples[appconfAUDIO_PIPELINE_FRAME_ADVANCE];
+-    for (int j=0; j<appconfAUDIO_PIPELINE_FRAME_ADVANCE; j++) {
+-        /* ASR output is first */
+-        ww_samples[j] = (uint32_t) *(output_audio_frames+j);
+-    }
+-
+-    intent_engine_sample_push(ww_samples,
+-                              frame_count);
++    intent_engine_sample_push((int32_t *)output_audio_frames, frame_count);
+ #endif
+ 
+     return AUDIO_PIPELINE_FREE_FRAME;
+@@ -399,7 +392,7 @@ void startup_task(void *arg)
+     gpio_gpi_init(gpio_ctx_t0);
+ #endif
+ 
+-#if appconfINTENT_ENABLED && ON_TILE(FS_TILE_NO)
++#if appconfINTENT_ENABLED && !ASR_MICROWAKEWORD && ON_TILE(FS_TILE_NO)
+     rtos_fatfs_init(qspi_flash_ctx);
+     // Setup flash low-level mode
+     //   NOTE: must call rtos_qspi_flash_fast_read_shutdown_ll to use non low-level mode calls
+diff --git a/modules/asr/CMakeLists.txt b/modules/asr/CMakeLists.txt
+index 60c86ae..37b5533 100644
+--- a/modules/asr/CMakeLists.txt
++++ b/modules/asr/CMakeLists.txt
+@@ -208,3 +208,7 @@ target_compile_definitions(asr_intent_handler
+ ##*********************************************
+ 
+ add_library(sln_voice::app::asr::intent_handler ALIAS asr_intent_handler)
++
++if(MICROWAKEWORD_ROOT)
++    add_subdirectory(${MICROWAKEWORD_ROOT}/modules/asr/microwakeword ${CMAKE_CURRENT_BINARY_DIR}/microwakeword)
++endif()
+diff --git a/modules/asr/intent_engine/intent_engine.c b/modules/asr/intent_engine/intent_engine.c
+index 095252a..e26fa8e 100644
+--- a/modules/asr/intent_engine/intent_engine.c
++++ b/modules/asr/intent_engine/intent_engine.c
+@@ -25,6 +25,9 @@
+ #if ASR_SENSORY
+     #define IS_KEYWORD(id)    (id == 17)
+     #define IS_COMMAND(id)    (id > 0 && id != 17)
++#elif ASR_MICROWAKEWORD
++    #define IS_KEYWORD(id) ((id) == 1)
++    #define IS_COMMAND(id) 0
+ #elif ASR_CYBERON
+     #define IS_KEYWORD(id)    (id == 1)
+     #define IS_COMMAND(id)    (id >= 2)
+@@ -47,8 +50,14 @@ void* grammar = NULL;
+ // Model file is in flash at the offset specified in the CMakeLists
+ // QSPI_FLASH_MODEL_START_ADDRESS variable.  The XS1_SWMEM_BASE value needs
+ // to be added so the address in in the SwMem range.
++#if ASR_MICROWAKEWORD
++extern const unsigned char mww_arya_model[];
++#define model mww_arya_model
++#else
+ uint16_t *model = (uint16_t *) (XS1_SWMEM_BASE + QSPI_FLASH_MODEL_START_ADDRESS);
+ 
++#endif
++
+ typedef enum intent_state {
+     STATE_EXPECTING_WAKEWORD,
+     STATE_EXPECTING_COMMAND,
+@@ -114,7 +123,12 @@ static void timeout_event_handler(TimerHandle_t pxTimer)
+ }
+ asr_result_t last_asr_result = {0};
+ 
++#if ASR_MICROWAKEWORD
++// TFLM dispatches kernels through function pointers outside XTC stack analysis.
++#pragma stackfunction 2048
++#else
+ #pragma stackfunction 1000
++#endif
+ void intent_engine_task(void *args)
+ {
+     intent_state = STATE_EXPECTING_WAKEWORD;
+@@ -134,6 +148,7 @@ void intent_engine_task(void *args)
+     int32_t buf[appconfINTENT_SAMPLE_BLOCK_LENGTH] = {0};
+     int16_t buf_short[SAMPLES_PER_ASR] = {0};
+ 
++    xassert(asr_ctx != NULL);
+     asr_reset(asr_ctx);
+ 
+     /* Alert other tile to start the audio pipeline */
+@@ -160,7 +175,9 @@ void intent_engine_task(void *args)
+         // this application does not support barge-in
+         //   so, we need to check if an audio response is playing and skip to the next
+         //   audio frame because the playback may trigger the ASR.
++#if !ASR_MICROWAKEWORD
+         if (intent_handler_response_playing()) continue;
++#endif
+ 
+         asr_error = asr_process(asr_ctx, buf_short, SAMPLES_PER_ASR);
+         if (asr_error == ASR_EVALUATION_EXPIRED) {
+diff --git a/modules/asr/intent_engine/intent_engine_io.c b/modules/asr/intent_engine/intent_engine_io.c
+index 3ddaa72..f6827e4 100644
+--- a/modules/asr/intent_engine/intent_engine_io.c
++++ b/modules/asr/intent_engine/intent_engine_io.c
+@@ -29,7 +29,9 @@ typedef struct asr_lut_struct
+     const char* text;  // String output
+ } asr_lut_t;
+ 
+-#if ASR_CYBERON
++#if ASR_MICROWAKEWORD
++static const asr_lut_t asr_lut[] = {{1, 1, "Arya"}};
++#elif ASR_CYBERON
+ static asr_lut_t asr_lut[ASR_NUMBER_OF_COMMANDS] = {
+     {1, 1, "Hello XMOS"},
+     {2, 2, "Switch on the TV"},
+@@ -89,7 +91,7 @@ void intent_engine_process_asr_result(int word_id)
+     int wav_id = 0;
+     const char* text = "";
+ 
+-    for (int i=0; i<ASR_NUMBER_OF_COMMANDS; i++) {
++    for (int i=0; i<sizeof(asr_lut)/sizeof(asr_lut[0]); i++) {
+         if (asr_lut[i].asr_id == word_id) {
+             wav_id = asr_lut[i].wav_id;
+             text = asr_lut[i].text;
+diff --git a/modules/asr/intent_engine/intent_engine_support.c b/modules/asr/intent_engine/intent_engine_support.c
+index 6d01e7b..ba22c2b 100644
+--- a/modules/asr/intent_engine/intent_engine_support.c
++++ b/modules/asr/intent_engine/intent_engine_support.c
+@@ -107,7 +107,8 @@ void intent_engine_samples_send_local(
+ 
+     if(samples_to_engine_stream_buf != NULL) {
+         size_t bytes_to_send = sizeof(int32_t) * frame_count;
+-        if (xStreamBufferSend(samples_to_engine_stream_buf, processed_audio_frame, bytes_to_send, 0) != bytes_to_send) {
++        if (xStreamBufferSpacesAvailable(samples_to_engine_stream_buf) < bytes_to_send ||
++            xStreamBufferSend(samples_to_engine_stream_buf, processed_audio_frame, bytes_to_send, 0) != bytes_to_send) {
+             rtos_printf("lost local output samples for intent\n");
+         }
+ 
+@@ -118,13 +119,20 @@ void intent_engine_samples_send_local(
+ 
+ void intent_engine_task_create(unsigned priority)
+ {
++#if ASR_MICROWAKEWORD
++    const size_t trigger_bytes = sizeof(int32_t) * appconfINTENT_SAMPLE_BLOCK_LENGTH;
++    const size_t stack_margin = configMINIMAL_STACK_SIZE;
++#else
++    const size_t trigger_bytes = appconfINTENT_SAMPLE_BLOCK_LENGTH;
++    const size_t stack_margin = 0;
++#endif
+     samples_to_engine_stream_buf = xStreamBufferCreate(
+-                                           appconfINTENT_FRAME_BUFFER_MULT * appconfAUDIO_PIPELINE_FRAME_ADVANCE,
+-                                           appconfINTENT_SAMPLE_BLOCK_LENGTH);
++        appconfINTENT_FRAME_BUFFER_MULT * appconfAUDIO_PIPELINE_FRAME_ADVANCE, trigger_bytes);
++    configASSERT(samples_to_engine_stream_buf != NULL);
+ 
+     xTaskCreate((TaskFunction_t)intent_engine_task,
+                 "intent_eng",
+-                RTOS_THREAD_STACK_SIZE(intent_engine_task),
++                stack_margin + RTOS_THREAD_STACK_SIZE(intent_engine_task),
+                 samples_to_engine_stream_buf,
+                 uxTaskPriorityGet(NULL),
+                 NULL);
+diff --git a/modules/audio_pipelines/reference/adec/audio_pipeline_t1.c b/modules/audio_pipelines/reference/adec/audio_pipeline_t1.c
+index 77bfb4c..4ad1b29 100644
+--- a/modules/audio_pipelines/reference/adec/audio_pipeline_t1.c
++++ b/modules/audio_pipelines/reference/adec/audio_pipeline_t1.c
+@@ -70,14 +70,17 @@ static void stage_aec(frame_data_t *frame_data)
+ #else
+     int32_t DWORD_ALIGNED stage_1_out[AEC_MAX_Y_CHANNELS][appconfAUDIO_PIPELINE_FRAME_ADVANCE];
+ 
++    float_s32_t correlation[AEC_MAX_Y_CHANNELS];
+     stage1_process_frame(&stage_1_state,
+                           &stage_1_out[0],
+                           &frame_data->max_ref_energy,
+-                          &frame_data->aec_corr_factor,
++                          correlation,
+                           &frame_data->ref_active_flag,
+                           frame_data->samples,
+                           frame_data->aec_reference_audio_samples);
+ 
++    frame_data->aec_corr_factor = correlation[0];
++    frame_data->ref_active_flag = stage_1_state.aec_state.main_state.shared_state->ref_active_flag;
+     memcpy(frame_data->samples, stage_1_out, AEC_MAX_Y_CHANNELS * appconfAUDIO_PIPELINE_FRAME_ADVANCE * sizeof(int32_t));
+ #endif
+ }
+@@ -85,7 +88,12 @@ static void stage_aec(frame_data_t *frame_data)
+ static void initialize_pipeline_stages(void)
+ {
+     aec_non_de_mode_conf.num_y_channels = 2;
++#if ASR_MICROWAKEWORD
++    // I2S slot 0 carries the mono speaker feed for both microphone echo paths.
++    aec_non_de_mode_conf.num_x_channels = 1;
++#else
+     aec_non_de_mode_conf.num_x_channels = 2;
++#endif
+     aec_non_de_mode_conf.num_main_filt_phases = AEC_MAIN_FILTER_PHASES;
+     aec_non_de_mode_conf.num_shadow_filt_phases = AEC_SHADOW_FILTER_PHASES;
+     aec_non_de_mode_conf.tdist = &aec_tdist_chans2_threads1;

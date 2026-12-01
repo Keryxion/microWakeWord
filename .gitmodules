@@ -1,0 +1,6 @@
+[submodule "xmos/third_party/tflm"]
+	path = xmos/third_party/tflm
+	url = https://github.com/espressif/esp-tflite-micro.git
+[submodule "xmos/third_party/features"]
+	path = xmos/third_party/features
+	url = https://github.com/rhasspy/pymicro-features.git
