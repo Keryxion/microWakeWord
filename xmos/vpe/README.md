@@ -2,7 +2,7 @@
 
 The XU316 clocks two independent I2S buses. The ESP32 sends mono playback to the TLV320AIC3204 and the XU316 reference input over a 24 kHz bus with two 32-bit slots. On the schematic GPIO10 connects through R96 to I2S_DIN_SEC, feeding the codec’s secondary data input and XU316 X1D00 through R60. Send the same mono signal in both slots. At 24 kHz the bit clock is 1.536 MHz. The XU316 decimates slot 0 to 16 kHz and fits a separate echo path from that speaker to each PDM microphone. The Voice PE fixed-delay AEC runs during playback and silence. Both microphones continue through the stock interference cancellation, noise suppression and AGC pipeline. The selectable processed audio taps return to the ESP32 at 16 kHz on the second bus.
 
-Tile 1 runs Arya on microphone 1 after AEC, the same tap the stock host selects for local wake detection by default. Each audio brick contains 240 samples. A lower-priority detector task takes bricks from a bounded queue. If the detector falls behind, capture continues and the detector resets its temporal state at the next discontinuity. Tile 0 exposes the latest wake event on the existing I2C control interface. The board's I2C DFU service and selectable microphone taps remain available.
+Without a loaded FIR profile, tile 1 runs Arya on microphone 1 after AEC, the same tap the stock host selects for local wake detection by default. Each audio brick contains 240 samples. A lower-priority detector task takes bricks from a bounded queue. If the detector falls behind, capture continues and the detector resets its temporal state at the next discontinuity. Tile 0 exposes the latest wake event on the existing I2C control interface. The board's I2C DFU service and selectable microphone taps remain available.
 
 ## Build the XU316 image
 
@@ -23,7 +23,7 @@ The build produces `example_voice_pe_microwakeword.xe` and `example_voice_pe_mic
 
 ## Pair with ESPHome
 
-The 24 kHz image reports version 1.3.2. Stock Voice PE ESPHome expects 48 kHz and configures the DAC over I2C at 0x18. The companion patches set the playback pipelines to 24 kHz, request mono media, and program MDAC to 4. With a 24.576 MHz MCLK, NDAC 2 and DOSR 128, this yields 24 kHz. The host polls the XMOS wake event and passes Arya to the existing mute, timer and assistant handling.
+The 24 kHz image reports version 1.4.0. Stock Voice PE ESPHome expects 48 kHz and configures the DAC over I2C at 0x18. The companion patches set the playback pipelines to 24 kHz, request mono media, and program MDAC to 4. With a 24.576 MHz MCLK, NDAC 2 and DOSR 128, this yields 24 kHz. The host polls the XMOS wake event and passes Arya to the existing mute, timer and assistant handling.
 
 The following commands prepare the board package and the local codec component.
 
@@ -47,20 +47,30 @@ During far-end-only playback and double-talk, measure GPIO7 LRCLK at 24 kHz and 
 
 The XTC 15.2.1 XS3 replay detected keyword 1 once in an 86-brick positive recording, with score 234/256. The maximum measured inference brick took 420,989 reference ticks (4.21 ms). This replay excludes audio I/O, RTOS scheduling and acoustic effects. XTC cannot infer stack bounds through all indirect TFLM calls. The detector reserves 12 KiB of task stack; check stack high-water and minimum free heap during the board test.
 
-## Build-time calibration and beamforming
+## Runtime beamforming and the 3.5 mm jack
 
-The enclosure diagram labels the front speaker grille **7** and a top microphone opening **8**. Record the assembled device in its normal orientation. The front grille gives the setup an orientation; the acoustic transfer to each microphone includes the enclosure, table and room.
+The ESP32 stores two independent FIR profiles in preferences, one for the front speaker and one for the jack. Both start in bypass, so Arya uses post-AEC microphone 1 until a profile is supplied. The host uses the debounced GPIO17 jack state at boot and during use. Plugging in an external speaker selects the jack profile. Unplugging restores the internal profile. Both microphones and playback-reference AEC continue operating in either mode.
 
-| CMake option | Default | Effect |
-| --- | --- | --- |
-| `VPE_RAW_MIC_RETURN` | `OFF` | Send simultaneous unprocessed 16 kHz PCM from mic 0 and mic 1 on ESP32 return slots 0 and 1. This calibration build overrides the host's return-tap selections. |
-| `VPE_ASR_BEAMFORM` | `OFF` | Feed Arya from a weighted sum of the two post-AEC mics on tile 1. With this off, Arya receives post-AEC mic 1. |
-| `VPE_MIC0_Q15`, `VPE_MIC1_Q15` | empty | Two signed Q15 FIR coefficient lists at 16 kHz, newest tap first. Quote each semicolon-separated list. Both filters must have the same length, from 1 to 32. |
+In Home Assistant, call the device's ESPHome action ending in `set_beam_profile`. Set `external_jack` to false for the internal speaker or true for the jack. Supply `mic0` and `mic1` as equal-length integer arrays of 1 to 32 signed Q15 taps per mic (−32768 through 32767), newest sample first at 16 kHz. Empty arrays restore bypass for that route. You can update the inactive route in advance. The following action data clears a previous external-speaker calibration:
 
-Both switches are independent. Default, raw-only, FIR-only and raw+FIR report versions **1.3.2**, **1.3.3**, **1.3.4** and **1.3.5** respectively. The existing preview release is the default build. For each experimental image, set the host's DFU URL, MD5 and expected version to match. ESPHome compares the version on the device before flashing. When comparing two coefficient sets with the same version, install a different version between them and confirm the readback before collecting results.
+```yaml
+external_jack: true
+mic0: []
+mic1: []
+```
 
-1. **Capture.** Configure the SDK build with `-DVPE_RAW_MIC_RETURN=ON -DVPE_ASR_BEAMFORM=OFF`, then build the same upgrade target. Record both 32-bit return slots together, at unity gain, while playing a known sweep from the internal speaker at several levels. Keep the playback source file. Repeat with an external talker or reference speaker in front and to either side. Label channel order and device orientation.
-2. **Fit.** Estimate the relative transfer from the internal speaker to the two raw mics. Fit a pair of causal FIRs that reduce that component while retaining external speech. Quantize to Q15 with headroom. The ASR worker converts each post-AEC channel to signed 16-bit PCM, convolves both channels, sums in 64 bits, rounds and saturates to 16 bits. History spans bricks and resets after dropped audio.
-3. **Compare.** Configure a separate build with `-DVPE_RAW_MIC_RETURN=OFF -DVPE_ASR_BEAMFORM=ON "-DVPE_MIC0_Q15=${MIC0_TAPS}" "-DVPE_MIC1_Q15=${MIC1_TAPS}"` using the measured lists. Compare this with the default Arya input on the same playback, near-end speech and double-talk trials. With raw return disabled, the normal host tap selectors can also capture XMOS IC output for an offline comparison. Check wake hits, false wakes, clipping, continuous sample delivery, detector queue overruns and the 15 ms scheduling budget before selecting production weights.
+The host verifies the selected profile against the XU316, retries a mismatch, and reapplies it after an XMOS reset. ESPHome's normal preferences flush interval applies when saving changes across ESP32 restarts. A changed filter takes effect at an ASR brick boundary and clears FIR and detector history. Repeated writes of the same packet leave that history intact. The profile affects Arya; the ESP32 voice stream continues to use its selectable processing taps.
 
-The beamforming option applies to Arya only. The normal ESP32 voice-assistant stream continues to use the stock selectable processing taps. No production steering coefficients have been chosen.
+### Other host implementations
+
+At I2C address 0x42 write resource 0xF1, command 0x51, length 129, followed by one complete 129-byte profile. Byte 0 is the tap count (0 means bypass). Bytes 1–64 hold 32 little-endian signed 16-bit coefficients for mic 0. Bytes 65–128 hold the mic 1 coefficients. Zero-fill unused taps. Invalid length or a count above 32 rejects the whole write. Read back the last accepted packet with `F1 D1 82` followed by a 130-byte read (status byte, then profile). Readback acknowledges receipt; the detector switches at its next processed brick.
+
+### Calibration builds
+
+`VPE_ASR_BEAMFORM` defaults to ON and includes the runtime control. `VPE_RAW_MIC_RETURN` defaults to OFF. Enable raw return to record simultaneous unprocessed mic 0 and mic 1 on the ESP32 return slots. The two switches are independent. With FIR support enabled, normal and raw builds report 1.4.0 and 1.4.1. With support compiled out they report 1.4.2 and 1.4.3. For a custom image pair its DFU URL, version and MD5 in the host configuration.
+
+1. Record a known sweep at several playback levels with both raw mics at unity gain. For the internal profile, use the assembled unit in its normal orientation with the front grille (7) as the orientation reference. For an external profile, measure the actual external speaker in its intended position.
+2. Repeat with an independent talker or reference speaker in front and to either side. Fit two causal FIRs that reject playback while preserving near-end speech. Quantize with headroom. The XU316 sums the two convolutions in 64 bits, rounds and saturates the result to 16-bit PCM.
+3. Load the measured profile via the ESPHome action. Compare it against bypass using identical playback, near-end speech and double-talk recordings. Check wake hits, false wakes, clipping, dropped bricks and the 15 ms scheduling budget. Recheck both routes after plugging, unplugging and rebooting.
+
+No measured internal or external speaker coefficients are bundled.

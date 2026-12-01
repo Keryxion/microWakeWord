@@ -40,7 +40,11 @@ static void detect(void *arg)
     for (;;) {
         audio_block_t block;
         xQueueReceive(queue, &block, portMAX_DELAY);
-        if (block.sequence != expected) {
+        int reset = block.sequence != expected;
+#if VPE_ASR_BEAMFORM
+        if (vpe_beamform_sync()) reset = 1;
+#endif
+        if (reset) {
             asr_reset(ctx);
 #if VPE_ASR_BEAMFORM
             vpe_beamform_reset();
@@ -66,6 +70,9 @@ static void detect(void *arg)
 
 void vpe_detector_start(void)
 {
+#if VPE_ASR_BEAMFORM
+    vpe_beamform_start();
+#endif
     queue = xQueueCreate(3, sizeof(audio_block_t));
     // XTC cannot infer the recursive MicroInterpreterGraph stack bound.
     const size_t stack = configMINIMAL_STACK_SIZE + 2816;

@@ -1,12 +1,73 @@
 diff --git a/home-assistant-voice.yaml b/home-assistant-voice.yaml
-index 22f6976..6f3413a 100644
+index 22f6976..45b9b8a 100644
 --- a/home-assistant-voice.yaml
 +++ b/home-assistant-voice.yaml
-@@ -117,6 +117,21 @@ ota:
+@@ -107,6 +107,35 @@ logger:
+ 
+ api:
+   id: api_id
++  actions:
++    - action: set_beam_profile
++      variables:
++        external_jack: bool
++        mic0: int[]
++        mic1: int[]
++      then:
++        - lambda: |-
++            if (mic0.size() != mic1.size() || mic0.size() > 32) {
++              ESP_LOGW("beamform", "Expected two equal-length filters of 0 to 32 taps");
++              return;
++            }
++            std::array<uint8_t, 129> next{};
++            next[0] = mic0.size();
++            for (unsigned ch = 0; ch < 2; ++ch) {
++              const auto &coefficients = ch ? mic1 : mic0;
++              for (size_t k = 0; k < coefficients.size(); ++k) {
++                int32_t q = coefficients[k];
++                if (q < -32768 || q > 32767) {
++                  ESP_LOGW("beamform", "Tap outside signed Q15 range");
++                  return;
++                }
++                size_t offset = 1 + 2 * (32 * ch + k);
++                next[offset] = uint16_t(q) & 255;
++                next[offset + 1] = uint16_t(q) >> 8;
++              }
++            }
++            if (external_jack) id(jack_fir) = next;
++            else id(internal_fir) = next;
+   on_client_connected:
+     - script.execute: control_leds
+   on_client_disconnected:
+@@ -117,6 +146,46 @@ ota:
    - platform: esphome
      id: ota_esphome
  
 +interval:
++  - interval: 100ms
++    then:
++      - lambda: |-
++          auto &kit = *id(voice_kit_component);
++          if (!kit.can_proceed() || kit.is_failed() || !id(jack_plugged).has_state()) return;
++          const auto &desired = id(jack_plugged).state ? id(jack_fir) : id(internal_fir);
++          static std::array<uint8_t, 129> verified{};
++          static bool valid = false;
++          static uint32_t last_check = 0;
++          const uint32_t now = millis();
++          if (valid && desired == verified && now - last_check < 2000) return;
++          last_check = now;
++          const uint8_t request[] = {0xF1, 0xD1, 130};
++          uint8_t response[130];
++          valid = false;
++          if (kit.write(request, sizeof(request)) != i2c::ERROR_OK ||
++              kit.read(response, sizeof(response)) != i2c::ERROR_OK || response[0]) return;
++          if (memcmp(response + 1, desired.data(), desired.size()) == 0) {
++            verified = desired;
++            valid = true;
++          } else {
++            uint8_t command[132] = {0xF1, 0x51, 129};
++            memcpy(command + 3, desired.data(), desired.size());
++            kit.write(command, sizeof(command));
++          }
 +  - interval: 100ms
 +    then:
 +      - lambda: |-
@@ -24,7 +85,22 @@ index 22f6976..6f3413a 100644
  i2c:
    - id: internal_i2c
      sda: GPIO5
-@@ -1064,6 +1079,60 @@ event:
+@@ -129,6 +198,14 @@ psram:
+   ignore_not_found: false  # The VPE has PSRAM, so this is safe. Allows configuring WiFi driver to use more resources (done automatically by the speaker media player)
+ 
+ globals:
++  - id: internal_fir
++    type: std::array<uint8_t, 129>
++    restore_value: yes
++    initial_value: 'std::array<uint8_t, 129>{}'
++  - id: jack_fir
++    type: std::array<uint8_t, 129>
++    restore_value: yes
++    initial_value: 'std::array<uint8_t, 129>{}'
+   # Global index for our LEDs. So that switching between different animation does not lead to unwanted effects.
+   - id: global_led_animation_index
+     type: int
+@@ -1064,6 +1141,60 @@ event:
        - easter_egg_press
  
  script:
@@ -85,7 +161,7 @@ index 22f6976..6f3413a 100644
    # Master script controlling the LEDs, based on different conditions : initialization in progress, wifi and api connected and voice assistant phase.
    # For the sake of simplicity and re-usability, the script calls child scripts defined below.
    # This script will be called every time one of these conditions is changing.
-@@ -1591,13 +1660,13 @@ speaker:
+@@ -1591,13 +1722,13 @@ speaker:
    # Hardware speaker output
    - platform: i2s_audio
      id: i2s_audio_speaker
@@ -101,7 +177,7 @@ index 22f6976..6f3413a 100644
      timeout: never
      buffer_duration: 100ms
      audio_dac: aic3204_dac
-@@ -1606,7 +1675,7 @@ speaker:
+@@ -1606,7 +1737,7 @@ speaker:
    - platform: mixer
      id: mixing_speaker
      output_speaker: i2s_audio_speaker
@@ -110,7 +186,7 @@ index 22f6976..6f3413a 100644
      task_stack_in_psram: true
      source_speakers:
        - id: announcement_mixing_input
-@@ -1618,12 +1687,12 @@ speaker:
+@@ -1618,12 +1749,12 @@ speaker:
    - platform: resampler
      id: announcement_resampling_speaker
      output_speaker: announcement_mixing_input
@@ -125,7 +201,7 @@ index 22f6976..6f3413a 100644
      bits_per_sample: 16
  
  sendspin:
-@@ -1687,15 +1756,15 @@ media_player:
+@@ -1687,15 +1818,15 @@ media_player:
      announcement_pipeline:
        format: FLAC     # FLAC is the least processor intensive codec
        num_channels: 1  # Stereo audio is unnecessary for announcements
@@ -144,16 +220,16 @@ index 22f6976..6f3413a 100644
        speaker: media_resampling_speaker
        sources:
          - http_media_source
-@@ -1734,12 +1803,16 @@ voice_kit:
+@@ -1734,12 +1865,16 @@ voice_kit:
    i2c_id: internal_i2c
    reset_pin: GPIO4
    firmware:
 -    url: https://github.com/esphome/voice-kit-xmos-firmware/releases/download/v1.3.1/ffva_v1.3.1_upgrade.bin
 -    version: "1.3.1"
 -    md5: 964635c5bf125529dab14a2472a15401
-+    url: https://github.com/Keryxion/microWakeWord/releases/download/vpe-xu316-preview.1/example_voice_pe_microwakeword_upgrade.bin
-+    version: "1.3.2"
-+    md5: 526983be10bcf0de8f5644247970615d
++    url: https://github.com/Keryxion/microWakeWord/releases/download/vpe-xu316-preview.2/example_voice_pe_microwakeword_upgrade.bin
++    version: "1.4.0"
++    md5: dfdd790b2cad57a5bcde6904a306a33f
  
  # Sendspin related components are pinned to specific commits for reproducible builds
  external_components:
@@ -164,7 +240,7 @@ index 22f6976..6f3413a 100644
    - source:
        type: git
        url: https://github.com/esphome/home-assistant-voice-pe
-@@ -1781,55 +1854,9 @@ micro_wake_word:
+@@ -1781,55 +1916,9 @@ micro_wake_word:
        internal: true
    vad:
    on_wake_word_detected:

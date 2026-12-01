@@ -134,7 +134,7 @@ index a7457ee..a15903d 100644
  
  /* Hook function related definitions. */
 diff --git a/src/ffva/src/configuration/configuration_servicer.c b/src/ffva/src/configuration/configuration_servicer.c
-index 5e8a79b..b986ba7 100644
+index 5e8a79b..efaa37e 100644
 --- a/src/ffva/src/configuration/configuration_servicer.c
 +++ b/src/ffva/src/configuration/configuration_servicer.c
 @@ -1,3 +1,4 @@
@@ -142,10 +142,16 @@ index 5e8a79b..b986ba7 100644
  #define DEBUG_UNIT CONFIGURATION_SERVICER
  #ifndef DEBUG_PRINT_ENABLE_CONFIGURATION_SERVICER
  #define DEBUG_PRINT_ENABLE_CONFIGURATION_SERVICER 1
-@@ -14,6 +15,16 @@
+@@ -14,6 +15,22 @@
  #include "configuration_servicer.h"
  #include "configuration_common.h"
  
++#if VPE_ASR_BEAMFORM && ON_TILE(0)
++#include "beam_profile.h"
++#include "platform/driver_instances.h"
++static vpe_profile_t accepted_profile;
++#endif
++
 +#ifdef VOICE_PE_MWW
 +static uint32_t last_wake_event;
 +void configuration_push_wake_event(uint32_t event)
@@ -159,7 +165,7 @@ index 5e8a79b..b986ba7 100644
  static uint8_t vnr_value = 0;
  
  static enum e_pipeline_processing_stages channel_0_stage = PIPELINE_STAGE_AGC;
-@@ -79,6 +90,16 @@ control_ret_t configuration_servicer_read_cmd(control_resource_info_t *res_info,
+@@ -79,6 +96,22 @@ control_ret_t configuration_servicer_read_cmd(control_resource_info_t *res_info,
      // For read commands, payload[0] is reserved from status.
      switch (cmd_id)
      {
@@ -173,11 +179,34 @@ index 5e8a79b..b986ba7 100644
 +            break;
 +        }
 +#endif
++#if VPE_ASR_BEAMFORM && ON_TILE(0)
++        case CONFIGURATION_SERVICER_RESID_FIR:
++            if (payload_len != 1 + sizeof(accepted_profile)) return CONTROL_BAD_COMMAND;
++            memcpy(payload + 1, &accepted_profile, sizeof(accepted_profile));
++            break;
++#endif
          case CONFIGURATION_SERVICER_RESID_VNR_VALUE:
          {
              // rtos_printf("CONFIGURATION_SERVICER_RESID_VNR\n");
+@@ -120,6 +153,16 @@ control_ret_t configuration_servicer_write_cmd(control_resource_info_t *res_info
+ 
+     switch (cmd_id)
+     {
++#if VPE_ASR_BEAMFORM && ON_TILE(0)
++        case CONFIGURATION_SERVICER_RESID_FIR:
++            if (payload_len != sizeof(accepted_profile) || payload[0] > vpe_max_taps)
++                return CONTROL_BAD_COMMAND;
++            if (memcmp(&accepted_profile, payload, payload_len) != 0) {
++                memcpy(&accepted_profile, payload, payload_len);
++                rtos_intertile_tx(intertile_ctx, vpe_profile_port, &accepted_profile, payload_len);
++            }
++            break;
++#endif
+         case CONFIGURATION_SERVICER_RESID_CHANNEL_0_STAGE:
+         {
+             if (payload_len == 1)
 diff --git a/src/ffva/src/configuration/configuration_servicer.h b/src/ffva/src/configuration/configuration_servicer.h
-index 0624494..55d4e77 100644
+index 0624494..4a595bf 100644
 --- a/src/ffva/src/configuration/configuration_servicer.h
 +++ b/src/ffva/src/configuration/configuration_servicer.h
 @@ -1,3 +1,4 @@
@@ -185,14 +214,19 @@ index 0624494..55d4e77 100644
  #pragma once
  
  #include "servicer.h"
-@@ -10,10 +11,18 @@
+@@ -10,10 +11,26 @@
  #define CONFIGURATION_SERVICER_RESID_CHANNEL_0_STAGE    0x30
  #define CONFIGURATION_SERVICER_RESID_CHANNEL_1_STAGE    0x40
  
 -#define NUM_CONFIGURATION_SERVICER_RESID_CMDS           3
 +#ifdef VOICE_PE_MWW
 +#define CONFIGURATION_SERVICER_RESID_WAKE_EVENT 0x50
++#if VPE_ASR_BEAMFORM
++#define CONFIGURATION_SERVICER_RESID_FIR 0x51
++#define NUM_CONFIGURATION_SERVICER_RESID_CMDS 5
++#else
 +#define NUM_CONFIGURATION_SERVICER_RESID_CMDS 4
++#endif
 +#else
 +#define NUM_CONFIGURATION_SERVICER_RESID_CMDS 3
 +#endif
@@ -200,6 +234,9 @@ index 0624494..55d4e77 100644
  static control_cmd_info_t configuration_servicer_resid_cmd_map[] =
  {
 +#ifdef VOICE_PE_MWW
++#if VPE_ASR_BEAMFORM
++    { CONFIGURATION_SERVICER_RESID_FIR, 1, 129, CMD_READ_WRITE },
++#endif
 +    { CONFIGURATION_SERVICER_RESID_WAKE_EVENT, 1, sizeof(uint32_t), CMD_READ_ONLY },
 +#endif
      { CONFIGURATION_SERVICER_RESID_VNR_VALUE, 1, sizeof(uint8_t), CMD_READ_ONLY },
@@ -245,7 +282,7 @@ index a7b100d..8edbf8d 100644
      mem_analysis();
  }
 diff --git a/src/ffva/src/usb/usb_descriptors.c b/src/ffva/src/usb/usb_descriptors.c
-index 6de656d..cb89ea3 100644
+index 6de656d..c3a14e5 100644
 --- a/src/ffva/src/usb/usb_descriptors.c
 +++ b/src/ffva/src/usb/usb_descriptors.c
 @@ -1,3 +1,4 @@
@@ -258,7 +295,7 @@ index 6de656d..cb89ea3 100644
  #define VENDOR_STR      "Seeed Studio"
  // should same as APP_VERSION_MAJOR APP_VERSION_MINOR APP_VERSION_PATCH
 +#ifdef VOICE_PE_MWW
-+#define FIRMWARE_VERSION (0x0130 + APP_VERSION_PATCH)
++#define FIRMWARE_VERSION (0x0100 + (APP_VERSION_MINOR << 4) + APP_VERSION_PATCH)
 +#else
  #define FIRMWARE_VERSION 0x0131 // for i2s firmware, start from v1.0.0
 +#endif
